@@ -45,8 +45,8 @@ class MPCConfig:
     # reachable landing region in the stance foot frame
     step_back: float = 0.30
     step_forward: float = 0.40
-    step_in: float = 0.15
-    step_out: float = 0.46
+    step_in: float = 0.11
+    step_out: float = 0.60
     swing_speed: float = 3.0  # retargeting budget for the foot in flight (m/s)
     obstacle_margin: float = 0.03
 

@@ -25,7 +25,7 @@ class Footstep:
 @dataclass
 class GaitTiming:
     single_support: float = 0.38
-    double_support: float = 0.04
+    double_support: float = 0.02
     initial: float = 0.90  # weight shift onto the first stance foot
     final: float = 0.60  # weight shift back to the middle
 

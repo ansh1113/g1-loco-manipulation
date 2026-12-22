@@ -20,43 +20,41 @@ Measured in MuJoCo with the full 29-joint model. Raw numbers are in [`results/`]
 |---|---|
 | Missions completed | **24 / 24** |
 | Targets touched | **48 / 48** |
-| Falls | **0** in 556 planned footsteps |
-| Palm error at the target | 4.0 mm median, 5.3 mm worst |
+| Falls | **0** in 531 planned footsteps |
+| Palm error at the target | 3.8 mm median, 5.2 mm worst |
 
 | 2 m walk | |
 |---|---|
-| Speed | 0.30 m/s average, including start and stop |
-| Final position error | 6 mm |
-| Centre-of-mass tracking error | 9.5 mm RMS |
-| Peak joint torque | 74 % of the limit |
-| Simulation speed | 1.9× real time on one CPU core |
+| Speed | 0.31 m/s average, including start and stop |
+| Final position error | 9 mm |
+| Centre-of-mass tracking error | 10 mm RMS |
+| Peak joint torque | 80 % of the limit |
+| Simulation speed | 2× real time on one CPU core |
 
 ### Push recovery, against RL
 
 ![Share of pushes survived by impulse for five controllers](docs/media/push_recovery.png)
 
-| Pushes survived (32 per cell) | 5 N·s | 10 N·s | 15 N·s | 20 N·s |
+| Pushes survived (64 per cell) | 5 N·s | 10 N·s | 15 N·s | 20 N·s |
 |---|---:|---:|---:|---:|
-| ZMP preview only | 28 % | 9 % | 0 % | 0 % |
-| + MPC, fixed steps | 19 % | 0 % | 0 % | 0 % |
-| + step position | 94 % | 66 % | 34 % | 25 % |
-| **+ step timing (this project)** | **100 %** | **88 %** | **66 %** | **28 %** |
-| Unitree pretrained RL policy | 100 % | 100 % | 100 % | 94 % |
+| ZMP preview only | 27 % | 11 % | 0 % | 0 % |
+| MPC, fixed steps | 13 % | 0 % | 0 % | 0 % |
+| + step position | 100 % | 94 % | 69 % | 34 % |
+| **+ step timing (this project)** | **100 %** | **100 %** | **95 %** | **78 %** |
+| Unitree pretrained RL policy | 100 % | 100 % | 98 % | 95 % |
 
 - **Stepping is what saves the robot.** Feedback on the ZMP alone runs out of foot to push
-  against. Choosing where to step helps most, and choosing when adds another 6-31 points up to
-  15 N·s.
-- **The RL policy is clearly more robust to shoves.** Unitree's training
-  config includes random pushes. The
-  classical controller gives exact footholds, millimetre reaching and constraints you can read.
-- **The weak direction is sideways, to the robot's right** (0 of 4 survived at 15 N·s). To the
-  back, it survives all 16 shoves.
+  against. Choosing where to step helps most, and choosing when adds up to 44 points.
+- **Up to 15 N·s it nearly matches the RL policy**, whose training config includes random
+  pushes. At 20 N·s the RL policy is still clearly ahead.
+- **The remaining weak spot is a hard sideways shove.** At 20 N·s it survives 5 of 16 shoves
+  straight to the left or right, and 45 of 48 in all other directions.
 
-How to read this: gains were tuned on the full controller only, so the ablations could improve
-with their own tuning. Tuning used a separate set of 20 pushes. The random missions are seeds
-100-123; seeds 0-23 were used for debugging.
-The RL policy drives only the 12 leg joints and follows a velocity command rather than
-footsteps.
+How to read this: the pushes cover 8 directions and 8 moments of a full stride, so both legs
+are tested. Gains were tuned on separate pushes and on the full controller only, so the
+ablations could improve with their own tuning. The random missions use seeds 200-223, which
+were never used for tuning or debugging. The RL policy drives only the 12 leg joints and
+follows a velocity command rather than footsteps.
 
 ## Run it
 
@@ -66,7 +64,7 @@ g1loco mission                      # demo scene
 g1loco mission --seed 7             # random scene
 g1loco push --impulse 12 --direction 90 --mode full
 g1loco push --impulse 12 --direction 90 --mode mpc
-g1loco bench                        # every number above, about 10 min on 4 cores
+g1loco bench                        # every number above, about 20 min on 4 cores
 pytest -n auto
 ```
 

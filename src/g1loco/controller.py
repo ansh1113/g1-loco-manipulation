@@ -51,6 +51,8 @@ class ControllerConfig:
     w_hand: float = 20.0
     w_arm_reaching: float = 0.02  # posture weight of an arm that has a hand task
     hand_ki: float = 400.0
+    spin_gain: float = 1.0  # share of the angular momentum the step planner accounts for
+    spin_deadband: float = 0.7  # normal walking stays below this (N m s)
 
 
 class LocoManipController:
@@ -263,8 +265,22 @@ class LocoManipController:
         if abs(T - remaining) > cfg.step_timing.deadband:
             self._retime(T - remaining)
 
+    def _spin_velocity(self) -> np.ndarray:
+        """Extra CoM velocity equivalent to the body's angular momentum.
+
+        Stopping a spin L takes a contact moment, which moves the effective ZMP by
+        (dL/dt)/(m g) and so costs braking. Over the whole stop this acts on the
+        pendulum like a velocity error of omega^2 L / (m g).
+        """
+        L = self.robot.angular_momentum()[:2]
+        L = L * max(0.0, 1.0 - self.cfg.spin_deadband / max(np.linalg.norm(L), 1e-9))
+        k = self.cfg.spin_gain * self.mpc.omega**2 / (self.robot.mass * 9.81)
+        return k * np.array([L[1], -L[0]])
+
     def _run_mpc(self, com, vel):
         g = self.gait
+        if self.adapts_steps:
+            vel = vel + self._spin_velocity()
         if self.cfg.balance == "full":
             self._adapt_timing(com, vel)
         phase = g.phase(self.t)

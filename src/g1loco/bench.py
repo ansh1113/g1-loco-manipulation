@@ -20,7 +20,7 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 MODES = ("preview", "mpc", "mpc_steps", "full", "rl")
 DIRECTIONS = np.arange(8) * 45  # degrees, 0 = forward, 90 = robot's left
-PUSH_TIMES = (2.30, 2.44, 2.58, 2.72)  # spread over one step
+PUSH_TIMES = tuple(2.30 + 0.105 * k for k in range(8))  # spread over a full stride, both legs
 PUSH_DURATION = 0.1
 RECOVERY = 3.0  # seconds the robot must stay up after the push
 
@@ -127,7 +127,7 @@ def _mission_trial(seed: int) -> dict:
     }
 
 
-def missions(n: int = 24, workers=None, first_seed: int = 100) -> dict:
+def missions(n: int = 24, workers=None, first_seed: int = 200) -> dict:
     trials = _pool(_mission_trial, range(first_seed, first_seed + n), workers)
     errors = np.array([e for t in trials for e in t["palm_errors_m"]])
     return {

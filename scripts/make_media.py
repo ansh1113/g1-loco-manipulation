@@ -48,7 +48,7 @@ def push_figure():
     ax.set(xticks=x, ylim=(0, 100), xlabel="Push impulse on the torso (N·s, over 0.1 s)",
            ylabel="Pushes survived (%)")
     ax.set_title(f"Push recovery while walking ({data['trials_per_cell']} pushes per point: "
-                 "8 directions, 4 moments in the step)", pad=14)
+                 "8 directions, 8 moments in the stride)", pad=14)
     ax.legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
     fig.savefig(OUT / "push_recovery.png")
 

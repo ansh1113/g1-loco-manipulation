@@ -32,6 +32,12 @@ def test_recovers_from_a_push(direction):
     assert ok
 
 
+@pytest.mark.parametrize("direction, when", [(270, 2.44), (90, 2.86)])
+def test_recovers_from_a_push_towards_the_swinging_leg(direction, when):
+    """The hard case: the foot in the air is about to land inside the balance point."""
+    assert push_simulation("full", 10.0, direction, when)[1]
+
+
 def test_adapting_steps_beats_fixed_steps():
     """A shove that topples the fixed-footstep controller is survivable by stepping."""
     assert not push_simulation("mpc", 10.0, 180, 2.44)[1]

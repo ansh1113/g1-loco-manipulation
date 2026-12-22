@@ -13,8 +13,8 @@ HEIGHT = 0.665
 FEET = {s: Footstep(s, 0.0, SIGN[s] * 0.11) for s in ("left", "right")}
 
 
-def make_gait(distance=0.8):
-    return Gait(FEET, straight_steps(distance, 0.2), GaitTiming())
+def make_gait(distance=0.8, **timing):
+    return Gait(FEET, straight_steps(distance, 0.2), GaitTiming(**timing))
 
 
 def test_preview_tracks_zmp_and_anticipates():
@@ -28,7 +28,7 @@ def test_preview_tracks_zmp_and_anticipates():
 
 
 def test_preview_zmp_tracks_the_gait_after_the_start_transient():
-    gait, pc = make_gait(), PreviewController(HEIGHT)
+    gait, pc = make_gait(double_support=0.04), PreviewController(HEIGHT)
     times = np.arange(0, gait.end, pc.dt)
     ref = np.array([gait.zmp(t) for t in times])
     *_, zmp = pc.generate(ref)

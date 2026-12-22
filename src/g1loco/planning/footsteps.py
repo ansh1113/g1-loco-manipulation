@@ -15,13 +15,15 @@ An edge is rejected if the landing foot, the swept swing foot, or the body hits 
 A swing passes the point beside the stance foot, so it is split there: the edge ``w -> u``
 checks the second half of the swing that lands at ``u`` and the first half of the next swing,
 which leaves ``w``. That keeps edge validity independent of the path taken to ``w``.
+The robot swings its foot in a straight line, so the finished plan is checked once more
+against the real swings and, if one would clip an obstacle, searched again with more margin.
 """
 
 from __future__ import annotations
 
 import heapq
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -150,9 +152,10 @@ class FootstepPlanner:
             )
         return self._free_cache[key]
 
-    def swing_free(self, start, end) -> bool:
+    def swing_free(self, start, end, obstacles=None) -> bool:
         """Sweep the swing foot (x, y, yaw) against obstacles taller than the clearance."""
-        tall = [o for o in self.obstacles if o.height > self.cfg.swing_clearance]
+        obstacles = self.obstacles if obstacles is None else obstacles
+        tall = [o for o in obstacles if o.height > self.cfg.swing_clearance]
         for ob in tall:
             mx, my = (start[0] + end[0]) / 2, (start[1] + end[1]) / 2
             if math.hypot(ob.x - mx, ob.y - my) > ob.radius + 0.6:
@@ -190,13 +193,22 @@ class FootstepPlanner:
         local.obstacles = [
             Obstacle(*(inv @ ([o.x, o.y] - origin)), o.radius, o.height) for o in self.obstacles
         ]
-        local._free_cache = {}
         g = (*(inv @ (np.array(goal[:2]) - origin)), wrap(goal[2] - yaw0))
         epsilon = self.cfg.epsilon if epsilon is None else epsilon
-        path, cost, n = local._search(g, first_swing, epsilon)
-        if path is None:
+        n = 0
+        for extra in (0.0, 0.02, 0.04, 0.06):
+            local.cfg = replace(cfg, foot_margin=cfg.foot_margin + extra)
+            local._free_cache = {}
+            path, cost, k = local._search(g, first_swing, epsilon)
+            n += k
+            if path is None:
+                return Plan([], np.inf, n, found=False)
+            path += local._square_up(path, g)
+            if all(self.swing_free(a, b, local.obstacles)
+                   for a, b in zip(path, path[2:], strict=False)):
+                break
+        else:
             return Plan([], np.inf, n, found=False)
-        path += local._square_up(path, g)
         R = rot2(yaw0)
         steps = [Footstep(s, *(origin + R @ [x, y]), float(wrap(a + yaw0))) for x, y, a, s in path]
         k = [SIGN[s.side] * cfg.width / 2 for s in steps]

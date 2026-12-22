@@ -3,6 +3,8 @@ import math
 import numpy as np
 import pytest
 
+from g1loco.bench import random_mission
+from g1loco.mission import ReachConfig, choose_stance
 from g1loco.model import FOOT_HALF_LENGTH, FOOT_HALF_WIDTH, Obstacle
 from g1loco.planning.footsteps import FootstepPlanner
 
@@ -75,3 +77,16 @@ def test_planning_is_rotation_equivariant_and_reports_failure():
     ring = [Obstacle(math.cos(t), math.sin(t), 0.2, 1.0) for t in np.arange(0, 6.28, 0.3)]
     boxed = FootstepPlanner(ring).plan((0, 0, 0), (2.5, 0, 0))
     assert not boxed.found and boxed.steps == []
+
+
+def test_real_swings_clear_low_obstacles():
+    """Feet swing in straight lines between footholds; none may clip an obstacle."""
+    for seed in range(100, 112):
+        targets, obstacles = random_mission(seed)
+        planner = FootstepPlanner(obstacles)
+        _, _, plan = choose_stance(planner, np.zeros(3), targets[0], ReachConfig())
+        for a, b in zip(plan.steps, plan.steps[2:], strict=False):
+            for s in np.linspace(0, 1, 15):
+                x, y = a.xy + s * (b.xy - a.xy)
+                yaw = a.yaw + s * (b.yaw - a.yaw)
+                assert all(planner._foot_gap(o, x, y, yaw) > 0 for o in obstacles), seed

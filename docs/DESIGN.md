@@ -50,6 +50,14 @@ step of length `T`. With ω ≈ 3.8 rad/s that is a factor of about four in 0.38
 foot lands matters as much as *where*. `timing.py` picks the remaining step time that leaves
 the smallest error no reachable foothold can absorb.
 
+A shove also leaves the body spinning. Stopping a spin `L` needs a contact moment, which
+shifts the effective ZMP and costs braking, much like an extra CoM velocity of `ω²L/(mg)`.
+The step planner adds that velocity, so the first catching step is already wide enough.
+
+The hardest shove is towards the leg in the air just before it lands: the foot then comes
+down inside the balance point. What fixed it was accounting for the spin, handing over weight
+faster (20 ms of double support), allowing quicker steps (0.20 s) and wider ones (0.60 m).
+
 After an off-plan landing, the rest of the plan shifts with the robot and returns gradually,
 adding steps if needed.
 

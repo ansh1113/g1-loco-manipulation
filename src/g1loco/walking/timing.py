@@ -21,7 +21,7 @@ from ..geometry import rot2
 
 @dataclass
 class TimingConfig:
-    min_single_support: float = 0.24
+    min_single_support: float = 0.20
     max_extension: float = 0.0
     min_remaining: float = 0.08
     w_offset: float = 100.0  # DCM error that no foothold can absorb
