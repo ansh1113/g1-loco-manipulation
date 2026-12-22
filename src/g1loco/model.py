@@ -1,0 +1,203 @@
+"""MuJoCo model of the G1 plus the rigid-body quantities the controllers need."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import mujoco
+import numpy as np
+
+from .geometry import cross
+
+ASSETS = Path(__file__).parent / "assets"
+G1_XML = ASSETS / "unitree_g1" / "g1.xml"
+
+SIDES = ("left", "right")
+SIGN = {"left": 1.0, "right": -1.0}
+
+# Sole geometry, read off the four contact spheres on each ankle_roll_link.
+SOLE_OFFSET = np.array([0.035, 0.0, -0.035])  # sole centre in the ankle_roll frame
+FOOT_HALF_LENGTH = 0.085
+FOOT_HALF_WIDTH = 0.025  # heel spheres sit at +-25 mm, toe spheres at +-30 mm
+HAND_OFFSET = np.array([0.11, 0.0, 0.0])  # palm centre in the wrist_yaw frame
+NOMINAL_STANCE_WIDTH = 0.22
+
+
+@dataclass(frozen=True)
+class Obstacle:
+    """Vertical cylinder. Tall ones block the body, low ones only the feet."""
+
+    x: float
+    y: float
+    radius: float
+    height: float = 0.08
+
+    @property
+    def blocks_body(self) -> bool:
+        return self.height > 0.30
+
+
+@dataclass
+class Scene:
+    obstacles: list[Obstacle] = field(default_factory=list)
+    targets: list[np.ndarray] = field(default_factory=list)  # reach targets (visual only)
+    timestep: float = 0.002
+
+
+def build_model(scene: Scene | None = None) -> mujoco.MjModel:
+    """Compile the G1 with torque actuators into a scene."""
+    scene = scene or Scene()
+    spec = mujoco.MjSpec.from_file(str(G1_XML))
+    spec.option.timestep = scene.timestep
+    for act in spec.actuators:
+        act.set_to_motor()
+        act.ctrllimited = mujoco.mjtLimited.mjLIMITED_FALSE
+    for key in list(spec.keys):
+        spec.delete(key)
+
+    spec.visual.headlight.ambient = [0.35, 0.35, 0.35]
+    spec.visual.headlight.diffuse = [0.55, 0.55, 0.55]
+    spec.visual.headlight.specular = [0.2, 0.2, 0.2]
+    spec.visual.global_.offwidth = 1920
+    spec.visual.global_.offheight = 1080
+    spec.add_texture(
+        name="sky", type=mujoco.mjtTexture.mjTEXTURE_SKYBOX,
+        builtin=mujoco.mjtBuiltin.mjBUILTIN_GRADIENT,
+        rgb1=[0.93, 0.95, 0.97], rgb2=[0.62, 0.70, 0.78], width=256, height=1536,
+    )
+    spec.add_texture(
+        name="grid", type=mujoco.mjtTexture.mjTEXTURE_2D,
+        builtin=mujoco.mjtBuiltin.mjBUILTIN_CHECKER, mark=mujoco.mjtMark.mjMARK_EDGE,
+        rgb1=[0.80, 0.82, 0.84], rgb2=[0.75, 0.77, 0.80], markrgb=[0.62, 0.65, 0.68],
+        width=300, height=300,
+    )
+    grid = spec.add_material(name="grid", texrepeat=[2, 2], texuniform=True, reflectance=0.05)
+    grid.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = "grid"
+
+    world = spec.worldbody
+    world.add_light(
+        pos=[2, -2, 5], dir=[-0.25, 0.3, -1], type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL,
+        castshadow=True, diffuse=[0.5, 0.5, 0.5],
+    )
+    world.add_geom(
+        name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[0, 0, 0.05], material="grid"
+    )
+    for i, ob in enumerate(scene.obstacles):
+        world.add_geom(
+            name=f"obstacle_{i}", type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+            size=[ob.radius, ob.height / 2, 0], pos=[ob.x, ob.y, ob.height / 2],
+            rgba=[0.80, 0.30, 0.22, 1] if ob.blocks_body else [0.92, 0.60, 0.20, 1],
+        )
+    for i, target in enumerate(scene.targets):
+        world.add_geom(
+            name=f"target_{i}", type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.03, 0, 0],
+            pos=np.asarray(target, dtype=float), rgba=[0.15, 0.65, 0.35, 0.8],
+            contype=0, conaffinity=0,
+        )
+    return spec.compile()
+
+
+def standing_posture(m: mujoco.MjModel, crouch: float = 0.35) -> np.ndarray:
+    """Knees-bent reference posture (actuated joints only)."""
+    values = {
+        "hip_pitch": -crouch, "knee": 2 * crouch, "ankle_pitch": -crouch,
+        "shoulder_pitch": 0.15, "elbow": 0.95,
+    }
+    q = np.zeros(m.nu)
+    for i in range(m.nu):
+        name = m.joint(m.actuator_trnid[i, 0]).name
+        side = 1.0 if name.startswith("left") else -1.0
+        for key, value in values.items():
+            if key in name:
+                q[i] = value
+        if "shoulder_roll" in name:
+            q[i] = 0.22 * side
+    return q
+
+
+class Robot:
+    """Kinematics and dynamics evaluated on a private MjData.
+
+    Keeping the controller's data separate from the simulator's means the
+    controller only ever sees (qpos, qvel), so noise can be injected there.
+    """
+
+    def __init__(self, m: mujoco.MjModel, crouch: float = 0.35):
+        self.m = m
+        self.d = mujoco.MjData(m)
+        self.nv, self.nu = m.nv, m.nu
+        self.mass = float(np.sum(m.body_mass))
+        self.foot = {s: m.body(f"{s}_ankle_roll_link").id for s in SIDES}
+        self.hand = {s: m.body(f"{s}_wrist_yaw_link").id for s in SIDES}
+        self.pelvis = m.body("pelvis").id
+        self.torso = m.body("torso_link").id
+        self.tau_max = m.actuator_forcerange[:, 1].copy()
+        jnt = m.actuator_trnid[:, 0]
+        assert np.array_equal(m.jnt_dofadr[jnt], np.arange(6, m.nv)), "unexpected joint order"
+        self.q_min, self.q_max = m.jnt_range[jnt].T.copy()
+        self.joint_names = [m.joint(j).name for j in jnt]
+        self.q_stand = standing_posture(m, crouch)
+        self.M = np.zeros((m.nv, m.nv))
+        # Contact points in the ankle frame, projected onto the sole plane.
+        g = np.array([i for i in range(m.ngeom)
+                      if m.geom_bodyid[i] == self.foot["left"]
+                      and m.geom_type[i] == mujoco.mjtGeom.mjGEOM_SPHERE])
+        self.contact_points = m.geom_pos[g].copy()
+        self.contact_points[:, 2] = SOLE_OFFSET[2]
+
+    def standing_qpos(self, x=0.0, y=0.0, yaw=0.0) -> np.ndarray:
+        """Standing configuration with both soles on the ground."""
+        q = np.zeros(self.m.nq)
+        q[:3] = [x, y, 1.0]
+        q[3], q[6] = np.cos(yaw / 2), np.sin(yaw / 2)
+        q[7:] = self.q_stand
+        self.update(q, np.zeros(self.nv))
+        q[2] -= self.sole("left")[0][2]
+        return q
+
+    def update(self, qpos, qvel) -> None:
+        m, d = self.m, self.d
+        d.qpos[:], d.qvel[:] = qpos, qvel
+        d.qacc[:] = 0.0
+        mujoco.mj_kinematics(m, d)
+        mujoco.mj_comPos(m, d)
+        mujoco.mj_makeM(m, d)
+        mujoco.mj_fullM(m, d, self.M)
+        mujoco.mj_comVel(m, d)
+        mujoco.mj_passive(m, d)
+        mujoco.mj_rne(m, d, 0, d.qfrc_bias)
+        mujoco.mj_rnePostConstraint(m, d)  # with qacc = 0: cacc holds Jdot*qdot (minus gravity)
+        self.h = d.qfrc_bias - d.qfrc_passive
+        self.com = d.subtree_com[self.pelvis].copy()
+        self.J_com = self.M[:3] / self.mass
+        self.com_vel = self.J_com @ d.qvel
+        self.com_bias = d.qfrc_bias[:3] / self.mass + m.opt.gravity
+
+    def frame(self, body: int, offset=None):
+        """Position, rotation, 6xnv Jacobian (linear, angular), velocity and Jdot*qdot."""
+        m, d = self.m, self.d
+        R = d.xmat[body].reshape(3, 3).copy()
+        r = np.zeros(3) if offset is None else R @ offset
+        p = d.xpos[body] + r
+        J = np.zeros((6, self.nv))
+        mujoco.mj_jac(m, d, J[:3], J[3:], p, body)
+        v = J @ d.qvel
+        acc = np.zeros(6)  # (angular, linear) at the body frame origin
+        mujoco.mj_objectAcceleration(m, d, mujoco.mjtObj.mjOBJ_XBODY, body, acc, 0)
+        w, alpha = v[3:], acc[:3]
+        lin = acc[3:] + m.opt.gravity + cross(alpha, r) + cross(w, cross(w, r))
+        return p, R, J, v, np.concatenate([lin, alpha])
+
+    def sole(self, side: str):
+        return self.frame(self.foot[side], SOLE_OFFSET)
+
+    def palm(self, side: str):
+        return self.frame(self.hand[side], HAND_OFFSET)
+
+    def angular_momentum(self) -> np.ndarray:
+        H = np.zeros((3, self.nv))
+        mujoco.mj_angmomMat(self.m, self.d, H, self.pelvis)
+        return H @ self.d.qvel
+
+

@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "g1loco"
+version = "0.1.0"
+description = "Classical whole-body loco-manipulation for the Unitree G1: footstep A*, ZMP preview, step-adjusting MPC and a QP whole-body controller, in one MuJoCo simulation."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT AND BSD-3-Clause"
+license-files = ["LICENSE", "src/g1loco/assets/*/LICENSE"]
+authors = [{ name = "Ansh Bhansali" }]
+dependencies = ["mujoco>=3.3", "numpy>=1.26", "scipy>=1.11", "daqp>=0.7"]
+
+[project.optional-dependencies]
+viz = ["matplotlib>=3.8", "imageio>=2.34", "imageio-ffmpeg>=0.5", "pillow>=10"]
+dev = ["pytest>=8", "pytest-xdist>=3.5", "ruff>=0.6"]
+
+[project.scripts]
+g1loco = "g1loco.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+g1loco = ["assets/**/*"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "NPY"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

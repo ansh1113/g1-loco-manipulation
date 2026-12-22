@@ -1,0 +1,11 @@
+{
+ "completed": true,
+ "distance_m": 1.9632421640507132,
+ "duration_s": 6.563999999999499,
+ "final_position_error_m": 0.006112670961511197,
+ "com_tracking_rms_m": 0.009454184754112995,
+ "peak_torque_fraction": 0.7354417640237016,
+ "mechanical_cost_of_transport": 0.8460673253595448,
+ "real_time_factor": 1.8716386123280095,
+ "qp_failures": 0
+}
