@@ -13,7 +13,7 @@ import mujoco
 import numpy as np
 
 from .controller import ControllerConfig, LocoManipController
-from .estimator import StateEstimator
+from .estimator import EstimatorConfig, StateEstimator
 from .geometry import yaw_of
 from .hands import HandController
 from .model import SIDES, Robot, Scene, build_model
@@ -72,7 +72,7 @@ class Simulation:
             self.camera = DepthCamera(seed=reality.seed if reality else 0)
             self.map = self.ctrl.terrain = HeightMap()
         self.pushes = pushes or []
-        self.soft = None
+        self.soft, self._last_command, self._forces = None, None, None
         if self.scene.soft:
             self.soft = SoftBed(self.m, self.scene.soft, self.foot)
             self.m.opt.timestep = self.scene.timestep / self.soft.substeps
@@ -127,13 +127,22 @@ class Simulation:
     def observe(self):
         """(qpos, qvel, foot forces) as the controller gets to know them."""
         if self.estimator is None:
-            return *self.state, self.foot_forces()
+            return *self.state, self._measured_forces()
         stance = getattr(self.ctrl, "stance", SIDES)
         qpos, qvel = self.estimator.update(self.hardware.sense(self.d), stance,
                                            getattr(self.ctrl, "foot_ground", None))
         self.robot.update(qpos, qvel)
         forces = self.estimator.update_forces(qvel, self._tau)
         return *self.estimator.predict(qpos, qvel, self._qdd), forces
+
+    def _measured_forces(self) -> dict[str, float]:
+        """On springs the contact forces chatter from tick to tick. Smooth them as the state
+        estimator does for the imperfect robots."""
+        now = self.foot_forces()
+        if self.soft is not None and self._forces is not None:
+            blend = 1.0 - np.exp(-self.scene.timestep / EstimatorConfig.force_filter)
+            now = {s: old + blend * (now[s] - old) for s, old in self._forces.items()}
+        return now
 
     def foot_forces(self) -> dict[str, float]:
         out = dict.fromkeys(SIDES, 0.0) if self.soft is None else dict(self.soft.load)
@@ -167,9 +176,13 @@ class Simulation:
         if self.soft is None:
             mujoco.mj_step(self.m, d)
         else:
+            command = self.ctrl.motor_command(res) if self.hardware is None else None
             for _ in range(self.soft.substeps):
                 self.soft.apply(d)
+                if command is not None:
+                    self._damp(res.tau, self._last_command or command)
                 mujoco.mj_step(self.m, d)
+            self._last_command = command
         self.last = res
         if self.record:
             self._log(res)
@@ -204,6 +217,13 @@ class Simulation:
 
     def note(self, text: str) -> None:
         self.events.append((self.time, text))
+
+    def _damp(self, tau, command) -> None:
+        """Torque of ideal motors with the damping of their drives, against the speeds expected
+        when the last command was sent. ``Hardware`` has the same for imperfect robots. A rigid
+        floor holds the foot still without it, but on springs the foot would start to rock."""
+        speed = self.d.qvel[self.vi][6:]
+        self.d.ctrl[self.ui] = tau + command.kd * (command.dq - speed)
 
     def _floor(self) -> float:
         """Height of the lower foot, so that climbing does not look like standing up."""

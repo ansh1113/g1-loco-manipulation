@@ -22,6 +22,7 @@ from .walking.gait import straight_steps
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 FIRST_SEED = 3000  # scenes and robots that were never used for tuning or debugging
+FIRST_GROUND = 4000  # the same for ramps, stones and soft ground
 MODES = ("preview", "mpc", "mpc_steps", "full", "rl")
 DIRECTIONS = np.arange(8) * 45  # degrees, 0 = forward, 90 = robot's left
 PUSH_TIMES = tuple(2.30 + 0.105 * k for k in range(8))  # spread over a full stride, both legs
@@ -265,7 +266,7 @@ def terrain(workers=None) -> dict:
 def grounds(workers=None) -> dict:
     """Ramps, loose stones and soft patches. The camera sees them but not that they give way."""
     return {f"{kind}{suffix}": missions(workers=workers, vision=True, kind=kind,
-                                        realistic=bool(suffix))
+                                        realistic=bool(suffix), first_seed=FIRST_GROUND)
             for kind in GROUNDS for suffix in ("", "_random_robots")}
 
 
