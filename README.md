@@ -20,6 +20,14 @@ it makes from that. Below: the load on each foot and its balance, live.*
 
 [Full video](docs/media/course.mp4)
 
+### Ramps, loose stones and soft ground
+
+![Three imperfect robots cross a ramp, loose stones and a soft patch](docs/media/grounds.gif)
+
+The robot sees the shape of the ground with its camera, but it has to feel through its feet that
+the green patch gives way. It still falls on some soft patches; benchmark numbers will follow once
+that is fixed. [Full video](docs/media/grounds.mp4)
+
 **New here? [Scenes and robots](docs/SCENES.md)** shows the test scenes, the random robots and how
 to read these videos.
 
@@ -136,6 +144,7 @@ g1loco mission                      # demo scene
 g1loco mission --seed 7             # random scene
 g1loco deliver --seed 1 --realistic  # pick up, carry, set down; --camera to find obstacles
 g1loco course --seed 4 --realistic   # stairs, seen by the camera only
+g1loco course --ground soft --realistic  # or ramp, or stones
 g1loco push --impulse 12 --direction 90 --mode full
 g1loco push --impulse 12 --direction 90 --mode mpc
 g1loco bench delivery               # one benchmark; without a name, all of them
@@ -157,7 +166,8 @@ Add `--video out.mp4` to any command except `bench`, or `--dashboard out.mp4` to
 | Balance, 100 Hz | MPC over ZMP and footholds, plus step-timing adaptation | [`walking/mpc.py`](src/g1loco/walking/mpc.py), [`timing.py`](src/g1loco/walking/timing.py) |
 | Whole body, 500 Hz | Inverse-dynamics QP: friction, torque limits, 29 joint torques | [`control/wbc.py`](src/g1loco/control/wbc.py) |
 | Reaching | Stance selection, minimum-jerk palm path, integral correction | [`mission.py`](src/g1loco/mission.py) |
-| Stairs and slabs | Depth camera, height map, A* on flat patches, replanning in mid-stride | [`perception.py`](src/g1loco/perception.py), [`planning/terrain.py`](src/g1loco/planning/terrain.py) |
+| Stairs, slabs, ramps | Depth camera, height map, A* over footholds, replanning in mid-stride | [`perception.py`](src/g1loco/perception.py), [`planning/terrain.py`](src/g1loco/planning/terrain.py) |
+| Soft ground | Feels how far each foot sinks under load, then balances more by stepping | [`walking/softness.py`](src/g1loco/walking/softness.py) |
 | Grasping | Three-finger Dex3 hands, grip check, object kept upright by sight | [`hands.py`](src/g1loco/hands.py), [`delivery.py`](src/g1loco/delivery.py) |
 | Imperfect robots | Randomised hardware, state estimation, delay compensation | [`realism.py`](src/g1loco/realism.py), [`estimator.py`](src/g1loco/estimator.py) |
 | RL baseline | Unitree's LSTM policy, reimplemented in NumPy | [`rl.py`](src/g1loco/rl.py) |
@@ -170,7 +180,9 @@ Add `--video out.mp4` to any command except `bench`, or `--dashboard out.mp4` to
   heat, flexing parts, real camera artefacts and safety systems are not.
 - **A hard shove among obstacles can still knock it over.** The shove benchmark is on open ground.
   With low obstacles close by, the best spot to catch itself on may be taken.
-- **Hard, flat ground only.** Ramps, loose stones and soft ground are not covered.
+- **No sand, mud or steep hills.** Ramps are tested up to 12 degrees, stones up to 3 cm high, and
+  soft ground up to 17 mm of sinking. Beyond that it starts to fall: it made 6 of 8 crossings where
+  feet sink 23 mm, and 4 of 8 at 31 mm.
 - **Simple objects.** It grasps upright cylinders on clear stands. Their position is given with
   5 mm noise, not recognised from camera images.
 
