@@ -64,7 +64,7 @@ def _worker(args):
     import imageio.v2 as imageio
 
     m = build_model(scene)
-    m.vis.quality.shadowsize = 2048
+    m.vis.quality.shadowsize, m.vis.map.shadowclip = 4096, 3.0  # no speckled floor
     d = mujoco.MjData(m)
     cam = mujoco.MjvCamera()
     cam.azimuth, cam.elevation, cam.distance = camera.azimuth, camera.elevation, camera.distance

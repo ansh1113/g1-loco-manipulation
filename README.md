@@ -6,20 +6,42 @@ and does all of this on robots whose sensors, motors and masses are randomly wro
 classical, model-based control in one closed loop, benchmarked against Unitree's pretrained
 reinforcement-learning walking policy.
 
+### Pick up, carry, set down
+
 ![The G1 delivers a can, shown with its depth camera, height map, foot loads and balance](docs/media/delivery.gif)
 
 *Left: the simulation. Right: what the robot sees through its depth camera, and the map and steps
 it makes from that. Below: the load on each foot and its balance, live.*
 [Full video](docs/media/delivery.mp4)
 
+### Stairs, seen only by its camera
+
 ![The G1 climbs stairs that it only knows from its depth camera](docs/media/course.gif)
+
+[Full video](docs/media/course.mp4)
 
 **New here? [Scenes and robots](docs/SCENES.md)** shows the test scenes, the random robots and how
 to read these videos.
 
+### Shoved while walking
+
+![Three shoves on this project and on Unitree's RL policy, with the footsteps seen from above](docs/media/push_recovery.gif)
+
+*Same shove, same moment, two controllers. Grey outlines are the steps the robot had planned, coloured
+ones where it really stepped to catch itself. The third shove is one it does not survive.*
+[All seven shoves](docs/media/push_recovery.mp4)
+
+Why it works: the robot moves its next footstep and takes it sooner. Without that, it falls.
+
 | Same shove, fixed footsteps: falls | Same shove, adapts step position and timing: recovers |
 |:---:|:---:|
 | ![Falls](docs/media/push_mpc.gif) | ![Recovers](docs/media/push_full.gif) |
+
+### Reach targets between obstacles
+
+![The G1 walks between obstacles and touches two green points](docs/media/mission.gif)
+
+[Full video](docs/media/mission.mp4)
 
 ## Results
 
@@ -30,7 +52,7 @@ Measured in MuJoCo with the full 29-joint model, on 24 scenes and 24 random robo
 |---|---:|---:|
 | Deliveries, stairs, slabs and cluttered missions | **190 / 192** | 2 |
 
-### Pick up, carry, set down
+### Deliveries
 
 Random object (0.2 to 0.6 kg), stand heights and clutter, 24 scenes per row:
 
