@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 import daqp
 import numpy as np
 
-from ..geometry import rot_log
+from ..geometry import on_slope, rot_log
 from ..model import Robot
 
 INF = 1e30
@@ -63,14 +63,18 @@ class WholeBodyController:
         self.last_tau = np.zeros(robot.nu)
         self.failures = 0
         mu = self.cfg.friction / np.sqrt(2.0)  # inner pyramid of the friction cone
+        self.share = 1.0, 1.0  # what the ground allows of it, see walking.softness
         self._pyramid = np.array([[1, 0, -mu], [-1, 0, -mu], [0, 1, -mu], [0, -1, -mu]])
 
     def _contacts(self) -> np.ndarray:
         points = self.robot.contact_points
         centre = points.mean(0)
-        return centre + (points - centre) * [*self.cfg.sole_use, 1.0]
+        return centre + (points - centre) * [
+            self.share[0] * self.cfg.sole_use[0], self.share[1] * self.cfg.sole_use[1], 1.0]
 
-    def solve(self, stance: list[str], tasks: list[Task]) -> WBCResult:
+    def solve(self, stance: list[str], tasks: list[Task],
+              slopes: dict[str, tuple] | None = None) -> WBCResult:
+        """``slopes``: how the ground rises under each stance foot, for its friction cone."""
         r, cfg = self.robot, self.cfg
         nv, nu, nf = r.nv, r.nu, 12 * len(stance)
         n = nv + nf
@@ -127,8 +131,10 @@ class WholeBodyController:
         A[k : k + nu, :nv], A[k : k + nu, nv:] = r.M[6:], -Jc[:, 6:].T
         lo[k : k + nu], hi[k : k + nu] = -tau_max - r.h[6:], tau_max - r.h[6:]
         k += nu
+        cones = [self._pyramid if not any((slopes or {}).get(s, ())) else
+                 self._pyramid @ on_slope(0.0, slopes[s]).T for s in stance]
         for i in range(len(points)):
-            A[k + 4 * i : k + 4 * i + 4, nv + 3 * i : nv + 3 * i + 3] = self._pyramid
+            A[k + 4 * i : k + 4 * i + 4, nv + 3 * i : nv + 3 * i + 3] = cones[i // 4]
 
         # Bounds: joint limits as (soft) acceleration limits, unilateral normal forces.
         T = cfg.limit_horizon

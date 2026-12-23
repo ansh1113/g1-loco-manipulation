@@ -40,6 +40,9 @@ class MPCConfig:
     w_terminal: float = 620.0
     w_step: float = 4.4  # deviation from the planned stride
     w_step_abs: float = 1.7  # deviation from the planned foothold
+    # Soft ground carries only small corrections by the ankles, so there the steps must do more:
+    soft_plan: float = 0.3  # factor on w_step and w_step_abs
+    soft_w_dcm: float = 100.0  # DCM error at every instant, or it is left to later steps forever
     zmp_margin: float = 0.006  # shrink of the sole used for planning
     zmp_inset: float = 0.0
     # reachable landing region in the stance foot frame
@@ -67,6 +70,8 @@ class WalkingMPC:
                  obstacles: list[Obstacle] | None = None):
         self.cfg = cfg = config or MPCConfig()
         self.obstacles = obstacles or []
+        self.share = 1.0, 1.0  # of the sole, that the ground lets us use
+        self.soft = 0.0  # how soft the ground is, from 0 to 1, see walking.softness
         self.omega = w = np.sqrt(GRAVITY / height)
         ch, sh = np.cosh(w * cfg.dt), np.sinh(w * cfg.dt)
         A = np.array([[ch, sh / w], [w * sh, ch]])
@@ -135,16 +140,23 @@ class WalkingMPC:
         H1 = cfg.w_pos * P.T @ P + cfg.w_terminal * np.outer(Tn, Tn)
         H1[:n, :n] += cfg.w_vel * Gv.T @ Gv + cfg.w_dzmp * self.D[1:].T @ self.D[1:]
         H1[0, 0] += cfg.w_dzmp_now
+        if self.soft > 0.0:
+            along = self.soft * cfg.soft_w_dcm * np.hstack([Gp + Gv / w, -Wv]).T
+            H1 += along @ np.hstack([Gp + Gv / w, -Wv])
         g1 = -(cfg.w_pos * P.T @ (c_ref - shift - free[:, 0])
                + cfg.w_terminal * np.outer(Tn, rt - shift[-1]))
         g1[:n] -= cfg.w_vel * Gv.T @ (v_ref - free[:, 1])
         g1[0] -= cfg.w_dzmp_now * np.asarray(zmp_prev)
+        if self.soft > 0.0:
+            g1 -= along @ (c_ref + v_ref / w - shift - free[:, 0] - free[:, 1] / w)
         E = np.hstack([np.eye(n), -Wv])
         H1 += cfg.w_zmp * E.T @ E
         g1 -= cfg.w_zmp * E.T @ fixed
+        pull = 1.0 - self.soft * (1.0 - cfg.soft_plan)
+        w_abs, w_step = pull * cfg.w_step_abs, pull * cfg.w_step
         for i, j in col.items():
-            H1[j, j] += cfg.w_step_abs
-            g1[j] -= cfg.w_step_abs * plan_steps[i]
+            H1[j, j] += w_abs
+            g1[j] -= w_abs * plan_steps[i]
             # keep the planned displacement from the previous foothold
             e = np.zeros(nz)
             e[j] = 1.0
@@ -152,8 +164,8 @@ class WalkingMPC:
             if i - 1 in col:
                 e[col[i - 1]] = -1.0
                 rel = rel - plan_steps[i - 1]
-            H1 += cfg.w_step * np.outer(e, e)
-            g1 -= cfg.w_step * np.outer(e, rel)
+            H1 += w_step * np.outer(e, e)
+            g1 -= w_step * np.outer(e, rel)
 
         H = np.zeros((2 * nz, 2 * nz))
         H[:nz, :nz] = H[nz:, nz:] = H1
@@ -167,7 +179,8 @@ class WalkingMPC:
             hi.append(high)
             sense.append(flag)
 
-        hx, hy = FOOT_HALF_LENGTH - cfg.zmp_margin, FOOT_HALF_WIDTH - cfg.zmp_margin
+        hx = self.share[0] * (FOOT_HALF_LENGTH - cfg.zmp_margin)
+        hy = self.share[1] * (FOOT_HALF_WIDTH - cfg.zmp_margin)
         cache: dict = {}
         latest = np.array([gait.contacts[i].xy for i in variable]).reshape(m, 2)
         for k, (ph, ws) in enumerate(zip(phases, weights, strict=True)):

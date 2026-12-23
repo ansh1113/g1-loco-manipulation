@@ -88,11 +88,12 @@ class Mission:
     def __init__(self, targets, obstacles: list[Obstacle] | None = None,
                  reach: ReachConfig | None = None, blocks: list[Block] | None = None,
                  vision: bool = False, items: list[Item] | None = None, hands: bool = False,
-                 **sim_args):
+                 ground: dict | None = None, **sim_args):
         self.targets = [np.asarray(t, dtype=float) for t in targets]
         self.reach = reach or ReachConfig()
         scene = Scene(obstacles=list(obstacles or []), targets=self.targets,
-                      blocks=list(blocks or []), items=list(items or []), hands=hands)
+                      items=list(items or []), hands=hands,
+                      **{"blocks": list(blocks or []), **(ground or {})})
         self.sim = Simulation(scene, vision=vision, **sim_args)
         self.vision = vision
         self.planner = (TerrainPlanner(self.sim.map) if vision
@@ -197,6 +198,11 @@ class Mission:
             if error < 0.05 or corrections == 0:
                 return True, side
             corrections -= 1
+            if error > 0.12:  # too far to shuffle: plan the way back
+                new = self._replan(None, target, None, hands)
+                if new is not None:
+                    side, pose, plan = new
+                    last = plan.steps
             ctrl.follow(last)
 
     def _replan(self, foot, target, near, hands=SIDES):

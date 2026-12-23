@@ -54,6 +54,50 @@ class Block:
 
 
 @dataclass(frozen=True)
+class Ramp:
+    """Sloping surface: its height goes from ``low`` at the near end to ``high`` at the far end
+    (along x). Either may be the larger one."""
+
+    x: float
+    y: float
+    half_x: float
+    half_y: float
+    low: float
+    high: float
+
+    @property
+    def angle(self) -> float:
+        return float(np.arctan2(self.high - self.low, 2 * self.half_x))
+
+    def height_at(self, x):
+        return self.low + (self.high - self.low) * (np.asarray(x) - self.x + self.half_x) / (
+            2 * self.half_x)
+
+
+@dataclass(frozen=True)
+class SoftGround:
+    """Patch that gives way like turf or a gym mat, down to the hard floor. ``stiffness`` in N/m
+    under a whole foot."""
+
+    x: float
+    y: float
+    half_x: float
+    half_y: float
+    height: float = 0.04
+    stiffness: float = 20_000.0
+
+
+@dataclass(frozen=True)
+class Stone:
+    """Loose flat pebble that slides, rolls and tips when stepped on."""
+
+    x: float
+    y: float
+    size: tuple  # half axes (m)
+    yaw: float = 0.0
+
+
+@dataclass(frozen=True)
 class Item:
     """Loose upright cylinder to pick up, such as a can or a bottle. ``z`` is its underside."""
 
@@ -73,6 +117,9 @@ class Scene:
     blocks: list[Block] = field(default_factory=list)
     items: list[Item] = field(default_factory=list)
     hands: bool = False  # Dex3 hands instead of the rubber ones
+    ramps: list[Ramp] = field(default_factory=list)
+    soft: list[SoftGround] = field(default_factory=list)
+    stones: list[Stone] = field(default_factory=list)
 
 
 def build_model(scene: Scene | None = None, controlled: bool = False) -> mujoco.MjModel:
@@ -151,6 +198,30 @@ def build_model(scene: Scene | None = None, controlled: bool = False) -> mujoco.
             size=[b.half_x, b.half_y, b.height / 2], pos=[b.x, b.y, b.height / 2],
             rgba=[shade, shade * 0.95, shade * 0.86, 1],
         )
+    for i, r in enumerate(scene.ramps):
+        thick, angle = 0.05, r.angle
+        normal = np.array([-np.sin(angle), 0.0, np.cos(angle)])
+        world.add_geom(
+            name=f"ramp_{i}", type=mujoco.mjtGeom.mjGEOM_BOX,
+            size=[r.half_x / np.cos(angle), r.half_y, thick],
+            pos=np.array([r.x, r.y, (r.low + r.high) / 2]) - thick * normal,
+            quat=[np.cos(angle / 2), 0.0, -np.sin(angle / 2), 0.0], rgba=[0.70, 0.67, 0.60, 1],
+        )
+    for i, s in enumerate(scene.soft):
+        world.add_geom(
+            name=f"soft_{i}", type=mujoco.mjtGeom.mjGEOM_BOX,
+            size=[s.half_x, s.half_y, s.height / 2], pos=[s.x, s.y, s.height / 2],
+            rgba=[0.45, 0.62, 0.42, 1], contype=0, conaffinity=0,  # see softground.SoftBed
+        )
+    for i, stone in enumerate([] if controlled else scene.stones):
+        ground = max([b.height for b in scene.blocks
+                      if abs(stone.x - b.x) < b.half_x and abs(stone.y - b.y) < b.half_y] or [0.0])
+        body = world.add_body(name=f"stone_{i}", pos=[stone.x, stone.y, ground + stone.size[2]],
+                              quat=[np.cos(stone.yaw / 2), 0, 0, np.sin(stone.yaw / 2)])
+        body.add_freejoint(name=f"stone_{i}")
+        body.add_geom(name=f"stone_{i}", type=mujoco.mjtGeom.mjGEOM_ELLIPSOID, density=2600,
+                      size=stone.size, rgba=[0.45, 0.44, 0.43, 1],
+                      friction=[0.6, 0.005, 0.0005], condim=4)
     for i, item in enumerate([] if controlled else scene.items):
         body = world.add_body(name=f"item_{i}", pos=[item.x, item.y, item.z + item.height / 2])
         body.add_freejoint(name=f"item_{i}")

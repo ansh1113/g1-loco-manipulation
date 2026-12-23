@@ -35,6 +35,16 @@ def cross(a, b) -> np.ndarray:
     )
 
 
+def on_slope(yaw: float, slope) -> np.ndarray:
+    """Orientation of a foot with this heading, flat on ground that rises by ``slope`` (metres
+    per metre along world x and y)."""
+    c, s = np.cos(yaw), np.sin(yaw)
+    x = np.array([c, s, c * slope[0] + s * slope[1]])
+    z = np.array([-slope[0], -slope[1], 1.0])
+    x, z = x / np.linalg.norm(x), z / np.linalg.norm(z)
+    return np.column_stack([x, cross(z, x), z])
+
+
 def rot_log(R: np.ndarray) -> np.ndarray:
     """Rotation vector of R."""
     c = np.clip((R[0, 0] + R[1, 1] + R[2, 2] - 1.0) / 2.0, -1.0, 1.0)

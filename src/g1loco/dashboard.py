@@ -85,7 +85,7 @@ def _draw(fig, frame, image, rays, cell, origin):
     # Seen from above with forward (x) up and the robot's left (y) to the left.
     im = ax.imshow(h, cmap=cmap, vmin=-0.02, vmax=0.25, origin="lower", interpolation="nearest",
                    extent=[y0, y0 + h.shape[1] * cell, x0, x0 + h.shape[0] * cell])
-    for side, x, y, yaw, _ in frame["footholds"]:
+    for side, x, y, yaw, *_ in frame["footholds"]:
         outline = rect((x, y), yaw, FOOT_HALF_LENGTH, FOOT_HALF_WIDTH)[:, ::-1]
         ax.add_patch(plt.Polygon(outline, facecolor="none", lw=1.6,
                                  edgecolor=LEFT if side == "left" else RIGHT))

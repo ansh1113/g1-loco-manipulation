@@ -18,6 +18,8 @@ from ..geometry import rot2
 from ..perception import HeightMap
 from .footsteps import FootstepPlanner, Plan, PlannerConfig
 
+COM_HEIGHT = 0.65  # of the walking robot above its feet (m), rounded
+
 
 @dataclass
 class TerrainConfig(PlannerConfig):
@@ -27,6 +29,8 @@ class TerrainConfig(PlannerConfig):
     body_radius: float = 0.30  # the map already draws objects a little larger
     max_rise: float = 0.09  # height difference between consecutive footholds (m)
     max_lift: float = 0.10  # height of what the foot may swing over (m)
+    grip: float = 0.32  # share of friction for slope and stride, the rest is for swaying
+    min_stride: float = 0.10  # always allowed (m)
     cost_climb: float = 0.6  # per metre of height difference
     cost_rough: float = 4.0  # per metre of height range under the sole, beyond 5 mm
     cost_edge: float = 0.08  # for a foothold with little room around it
@@ -84,6 +88,12 @@ class TerrainPlanner(FootstepPlanner):
         z = min(self._height(*start[:3]), self._height(*end[:3]))
         return self._top(start, end) - z < self.cfg.max_lift + self.cfg.max_rise
 
+    def _longest(self, gradient: float) -> float:
+        """Longest stride on a slope. Its gradient takes up friction, and so does catching the
+        body at every step: at touchdown it is half a stride behind the foot, which takes a
+        horizontal force of (stride / 2) / (height of the centre of mass) times the weight."""
+        return max(self.cfg.min_stride, 2 * COM_HEIGHT * (self.cfg.grip - gradient))
+
     def _edge_cost(self, node, nxt, pose) -> float:
         here = (node[0] * self.cfg.cell, node[1] * self.cfg.cell, node[2] * self.dtheta)
         maps = self.terrain.sole_maps(pose[2] + self.yaw0)
@@ -97,6 +107,10 @@ class TerrainPlanner(FootstepPlanner):
             return math.inf
         # The swing foot passes beside the stance foot; look at both halves of its way.
         mid = self._beside(*here[:2], node[2], node[3])
+        gradient = max(maps[6][cell], self.terrain.sole_maps(here[2] + self.yaw0)[6][
+            self.terrain.cell(*self._world(*here[:2]))])
+        if gradient > 0.0 and math.dist(mid[:2], pose[:2]) > self._longest(gradient) + 1e-6:
+            return math.inf
         if self._top(mid, pose) - min(z0, z1) > self.cfg.max_lift:
             return math.inf
         return cost + self.cfg.cost_climb * abs(z1 - z0)
@@ -108,7 +122,7 @@ class TerrainPlanner(FootstepPlanner):
             if plan.found or plan.expansions < self.cfg.max_expansions:
                 break
         for s in plan.steps:
-            s.z = self.terrain.foothold(s.x, s.y, s.yaw)[1]
+            _, s.z, s.slope = self.terrain.surface(s.x, s.y, s.yaw)
         return plan
 
     def still_good(self, steps, slack: float = 0.03) -> bool:
@@ -117,9 +131,10 @@ class TerrainPlanner(FootstepPlanner):
         The first step is the one the robot is already committed to. No new plan can change
         it, so it only counts as the place the next one starts from.
         """
-        z = None
+        z = last = None
         for i, s in enumerate(steps):  # changing the next step or two is the most disruptive
-            ok, height = self.terrain.foothold(s.x, s.y, s.yaw, slack=0.012 if i < 3 else 0.008)
+            ok, height, slope = self.terrain.surface(s.x, s.y, s.yaw,
+                                                    slack=0.012 if i < 3 else 0.008)
             body = np.array(s.xy) - rot2(s.yaw) @ [0.0, (1 if s.side == "left" else -1)
                                                    * self.cfg.width / 2]
             clear = self._body_clear(*body, s.yaw, self.cfg.body_radius - slack)
@@ -127,5 +142,10 @@ class TerrainPlanner(FootstepPlanner):
                 return False
             if z is not None and abs(height - z) > self.cfg.max_rise + 0.01:
                 return False
-            z = height
+            if last is not None and np.hypot(*slope) > 0.0:
+                stride = np.hypot(*(rot2(s.yaw).T @ (np.subtract(s.xy, last.xy))
+                                    - [0.0, (1 if s.side == "left" else -1) * self.cfg.width]))
+                if stride > self._longest(np.hypot(*slope)) + 0.05:
+                    return False
+            z, last = height, s
         return True

@@ -17,6 +17,7 @@ class Footstep:
     y: float
     yaw: float = 0.0
     z: float = 0.0  # height of the ground there
+    slope: tuple = (0.0, 0.0)  # and how it rises along world x and y (m per m)
 
     @property
     def xy(self) -> np.ndarray:

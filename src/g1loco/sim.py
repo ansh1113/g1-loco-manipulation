@@ -20,6 +20,7 @@ from .model import SIDES, Robot, Scene, build_model
 from .perception import DepthCamera, HeightMap
 from .realism import Hardware, Reality
 from .rl import RLWalkController
+from .softground import SoftBed
 
 
 @dataclass
@@ -71,6 +72,10 @@ class Simulation:
             self.camera = DepthCamera(seed=reality.seed if reality else 0)
             self.map = self.ctrl.terrain = HeightMap()
         self.pushes = pushes or []
+        self.soft = None
+        if self.scene.soft:
+            self.soft = SoftBed(self.m, self.scene.soft, self.foot)
+            self.m.opt.timestep = self.scene.timestep / self.soft.substeps
         self.foot_geom = {
             s: {g for g in range(self.m.ngeom) if self.m.geom_bodyid[g] == self.foot[s]
                 and self.m.geom_contype[g]} for s in SIDES
@@ -131,7 +136,7 @@ class Simulation:
         return *self.estimator.predict(qpos, qvel, self._qdd), forces
 
     def foot_forces(self) -> dict[str, float]:
-        out = dict.fromkeys(SIDES, 0.0)
+        out = dict.fromkeys(SIDES, 0.0) if self.soft is None else dict(self.soft.load)
         wrench = np.zeros(6)
         for i in range(self.d.ncon):
             c = self.d.contact[i]
@@ -159,7 +164,12 @@ class Simulation:
         for p in self.pushes:
             if p.start <= d.time < p.start + p.duration:
                 d.xfrc_applied[self.torso, :2] += p.force
-        mujoco.mj_step(self.m, d)
+        if self.soft is None:
+            mujoco.mj_step(self.m, d)
+        else:
+            for _ in range(self.soft.substeps):
+                self.soft.apply(d)
+                mujoco.mj_step(self.m, d)
         self.last = res
         if self.record:
             self._log(res)
@@ -197,7 +207,7 @@ class Simulation:
 
     def _floor(self) -> float:
         """Height of the lower foot, so that climbing does not look like standing up."""
-        if not self.scene.blocks:
+        if not (self.scene.blocks or self.scene.ramps or self.scene.soft):
             return 0.0
         return max(0.0, min(self.d.xpos[self.foot[s], 2] for s in SIDES) - 0.04)
 

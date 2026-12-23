@@ -1,7 +1,7 @@
 """Regenerate the README figures and videos from results/ and fresh simulations.
 
-    MUJOCO_GL=egl python scripts/make_media.py [push walk mission shove course delivery
-                                                 scenes robots]
+    MUJOCO_GL=egl python scripts/make_media.py [push walk mission shove course grounds
+                                                 delivery scenes robots]
 """
 
 import json
@@ -140,6 +140,63 @@ def course_video(seed=4):
     _dashboard("course", m.sim, Camera(azimuth=125, elevation=-14, distance=3.0), (1, 17))
 
 
+def _crossing(kind, seed):
+    from g1loco.bench import random_ground
+    from g1loco.mission import Mission
+    from g1loco.realism import Reality
+
+    targets, obstacles, ground = random_ground(seed, kind)
+    m = Mission(targets, obstacles, ground=ground, vision=True, record=True,
+                reality=Reality.sample(seed))
+    assert m.run().completed
+    return m.sim.scene, m.sim.log
+
+
+def grounds_video(ramp=45, stones=25, soft=35, fps=15):
+    """Three random imperfect robots on a ramp, on loose stones and on a soft patch."""
+    import multiprocessing as mp
+    import tempfile
+    from pathlib import Path
+
+    from PIL import Image, ImageDraw, ImageFont
+
+    from g1loco.bench import random_ground
+    from g1loco.render import Camera, encode, frames_from_log, render_images
+
+    slope = np.degrees(random_ground(ramp, "ramp")[2]["ramps"][0].angle)
+    stiffness = random_ground(soft, "soft")[2]["soft"][0].stiffness
+    sink = 1e3 * 35 * 9.81 / stiffness
+    titles = [f"Ramp, {slope:.0f} degrees", "60 loose stones",
+              f"Soft ground, sinks {sink:.0f} mm"]
+    with mp.get_context("spawn").Pool(3) as pool:
+        runs = pool.starmap(_crossing, [("ramp", ramp), ("stones", stones), ("soft", soft)])
+    font = ImageFont.truetype(matplotlib.get_data_path() + "/fonts/ttf/DejaVuSans-Bold.ttf", 17)
+    size = (416, 400)
+    with tempfile.TemporaryDirectory() as folder:
+        folder, clips = Path(folder), []
+        for k, (scene, log) in enumerate(runs):
+            part = folder / str(k)
+            part.mkdir()
+            render_images(scene, frames_from_log(log, fps=fps, speed=1.5), part,
+                          Camera(azimuth=125, elevation=-14, distance=2.7), size=size)
+            clips.append(sorted(part.glob("*.png")))
+        joined = folder / "joined"
+        joined.mkdir()
+        for i in range(max(map(len, clips))):
+            image = Image.new("RGB", (3 * size[0] + 8, size[1]), "white")
+            for k, (clip, title) in enumerate(zip(clips, titles, strict=True)):
+                image.paste(Image.open(clip[min(i, len(clip) - 1)]), (k * (size[0] + 4), 0))
+                ImageDraw.Draw(image).text((k * (size[0] + 4) + 12, 10), title, INK, font)
+            image.save(joined / f"{i:05d}.png")
+        encode(joined, OUT / "grounds.mp4", fps)
+        for path in sorted(joined.glob("*.png"))[1::2]:  # a smaller .gif for the README
+            path.unlink()
+        for i, path in enumerate(sorted(joined.glob("*.png"))):
+            Image.open(path).resize((900, 288), Image.LANCZOS).save(path)
+            path.rename(joined / f"{i:05d}.png")
+        encode(joined, OUT / "grounds.gif", fps / 2)
+
+
 def delivery_video(seed=1):
     from g1loco.bench import random_delivery
     from g1loco.delivery import Delivery
@@ -172,7 +229,7 @@ def _still(scene, look, distance, size=(480, 330)):
 
 def scenes_figure(seeds=(3000, 3001, 3002, 3003)):
     """The first benchmark scenes of each kind."""
-    from g1loco.bench import random_course, random_delivery, random_mission
+    from g1loco.bench import random_course, random_delivery, random_ground, random_mission
     from g1loco.model import Scene
 
     rows = []
@@ -184,11 +241,15 @@ def scenes_figure(seeds=(3000, 3001, 3002, 3003)):
         rows.append(Scene(obstacles=obstacles, blocks=blocks,
                           targets=[np.array(t) for t in targets]))
     for seed in seeds:
+        targets, obstacles, ground = random_ground(seed)
+        rows.append(Scene(obstacles=obstacles, targets=targets, **ground))
+    for seed in seeds:
         item, _, obstacles = random_delivery(seed)
         rows.append(Scene(obstacles=obstacles, items=[item], hands=True))
     names = ("missions: touch the green points", "terrain: stairs or slabs",
+             "grounds: ramps, loose stones or soft patches (green)",
              "delivery: bring the blue can to the other tall stand")
-    fig, axes = plt.subplots(3, len(seeds), figsize=(12, 7.6), layout="constrained")
+    fig, axes = plt.subplots(4, len(seeds), figsize=(12, 10.1), layout="constrained")
     fig.get_layout_engine().set(h_pad=0.10, rect=(0, 0, 1, 0.97))
     for k, (ax, scene) in enumerate(zip(axes.flat, rows, strict=True)):
         ax.imshow(_still(scene, (1.7, 0, 0.4), 5.0))
@@ -248,7 +309,8 @@ def robots_figure(seeds=range(3000, 3024)):
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     jobs = {"push": push_figure, "walk": walk_figure, "mission": mission_video,
-            "shove": shove_video, "course": course_video, "delivery": delivery_video,
+            "shove": shove_video, "course": course_video,
+            "grounds": grounds_video, "delivery": delivery_video,
             "scenes": scenes_figure, "robots": robots_figure}
     for name in sys.argv[1:] or jobs:
         jobs[name]()

@@ -32,8 +32,9 @@ class TimingConfig:
 
 
 def best_remaining_time(xi, u0, yaw, b_nom, f_nom, swing_xy, elapsed, remaining, omega,
-                        reach, swing_speed, cfg: TimingConfig) -> float:
-    """Remaining single-support time. ``reach`` = ((xmin, xmax), (ymin, ymax)) from u0."""
+                        reach, swing_speed, cfg: TimingConfig, share=(1.0, 1.0)) -> float:
+    """Remaining single-support time. ``reach`` = ((xmin, xmax), (ymin, ymax)) from u0, ``share``
+    of the sole that the ground lets the ankles use."""
     lo = max(cfg.min_remaining, cfg.min_single_support - elapsed)
     hi = remaining + cfg.max_extension
     if remaining <= cfg.min_remaining or lo >= hi:
@@ -46,7 +47,7 @@ def best_remaining_time(xi, u0, yaw, b_nom, f_nom, swing_xy, elapsed, remaining,
     budget = swing_speed * np.maximum(T - 0.06, 0.0)[:, None]
     low = np.maximum(np.array([r[0] for r in reach]), swing - budget)
     high = np.minimum(np.array([r[1] for r in reach]), swing + budget)
-    ankle = np.array(cfg.zmp_authority) * (grow - 1.0)
+    ankle = np.array(cfg.zmp_authority) * share * (grow - 1.0)
     # The ankles absorb what they can, the foothold takes the rest, within reach.
     error = landing - nominal
     wanted = nominal + np.sign(error) * np.maximum(np.abs(error) - ankle, 0.0)

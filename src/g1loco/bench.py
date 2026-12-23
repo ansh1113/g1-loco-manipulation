@@ -14,7 +14,7 @@ import numpy as np
 from .controller import ControllerConfig
 from .delivery import Delivery
 from .mission import Mission
-from .model import Block, Item, Obstacle
+from .model import Block, Item, Obstacle, Ramp, SoftGround, Stone
 from .realism import Reality
 from .sim import Push, Simulation
 from .walking.gait import straight_steps
@@ -158,6 +158,43 @@ def random_course(seed: int):
     return [target], [Obstacle(target[0], target[1], 0.05, target[2] - 0.10)], blocks
 
 
+GROUNDS = "ramp", "stones", "soft"
+
+
+def random_ground(seed: int, kind: str | None = None):
+    """Ground that is not flat and hard: a ramp up and down, loose stones, or a soft patch (by
+    default one after the other by seed). Returns targets, obstacles and ``Scene`` fields."""
+    kind = kind or GROUNDS[seed % 3]
+    rng = np.random.default_rng([seed, 9])
+    x, half_width, ground = rng.uniform(0.5, 0.8), 1.4, {}
+    if kind == "ramp":
+        top, slope, flat = rng.uniform(0.08, 0.18), np.tan(np.deg2rad(rng.uniform(5, 12))), 0.6
+        run = top / slope
+        ground["ramps"] = [Ramp(x + run / 2, 0.0, run / 2, half_width, 0.0, top),
+                           Ramp(x + 1.5 * run + flat, 0.0, run / 2, half_width, top, 0.0)]
+        ground["blocks"] = [Block(x + run + flat / 2, 0.0, flat / 2, half_width, top)]
+        x += 2 * run + flat
+    elif kind == "stones":
+        length, stones = 1.5, []
+        spots = rng.uniform((x, -0.8), (x + length, 0.8), (400, 2))
+        for p in spots:
+            size = rng.uniform((0.012, 0.010, 0.004), (0.040, 0.028, 0.014))
+            if all(np.hypot(p[0] - s.x, p[1] - s.y) > size[0] + s.size[0] for s in stones):
+                stones.append(Stone(*p, tuple(size), rng.uniform(0, np.pi)))
+            if len(stones) == 60:
+                break
+        ground["stones"] = stones
+        x += length
+    else:
+        length = 1.8
+        ground["soft"] = [SoftGround(x + length / 2, 0.0, length / 2, half_width,
+                                     rng.uniform(0.03, 0.05),
+                                     20e3 * 6 ** rng.uniform())]  # sinks 3 to 17 mm
+        x += length
+    target = np.array([x + rng.uniform(0.8, 1.0), rng.uniform(-0.4, 0.4), rng.uniform(0.85, 1.1)])
+    return [target], [Obstacle(target[0], target[1], 0.05, target[2] - 0.10)], ground
+
+
 def random_delivery(seed: int):
     """An object on one stand, an empty stand elsewhere, and clutter around them."""
     rng = np.random.default_rng([seed, 5])
@@ -179,11 +216,14 @@ def random_delivery(seed: int):
 
 def _mission_trial(job) -> dict:
     kind, seed, realistic, vision = job
+    blocks = ground = None
     if kind == "course":
         targets, obstacles, blocks = random_course(seed)
+    elif kind in GROUNDS:
+        targets, obstacles, ground = random_ground(seed, kind)
     else:
-        (targets, obstacles), blocks = random_mission(seed), None
-    mission = Mission(targets, obstacles, blocks=blocks, vision=vision,
+        targets, obstacles = random_mission(seed)
+    mission = Mission(targets, obstacles, blocks=blocks, ground=ground, vision=vision,
                       reality=Reality.sample(seed) if realistic else None)
     r = mission.run()
     return {
@@ -220,6 +260,13 @@ def terrain(workers=None) -> dict:
                                           realistic=True),
         "clutter_random_robots": missions(workers=workers, vision=True, realistic=True),
     }
+
+
+def grounds(workers=None) -> dict:
+    """Ramps, loose stones and soft patches. The camera sees them but not that they give way."""
+    return {f"{kind}{suffix}": missions(workers=workers, vision=True, kind=kind,
+                                        realistic=bool(suffix))
+            for kind in GROUNDS for suffix in ("", "_random_robots")}
 
 
 def _delivery_trial(job) -> dict:

@@ -60,12 +60,16 @@ def push(args):
 
 
 def course(args):
-    from .bench import random_course
+    from .bench import random_course, random_ground
     from .mission import Mission
     from .realism import Reality
 
-    targets, obstacles, blocks = random_course(args.seed)
-    m = Mission(targets, obstacles, blocks=blocks, vision=True,
+    blocks = ground = None
+    if args.ground:
+        targets, obstacles, ground = random_ground(args.seed, args.ground)
+    else:
+        targets, obstacles, blocks = random_course(args.seed)
+    m = Mission(targets, obstacles, blocks=blocks, ground=ground, vision=True,
                 record=bool(args.video or args.dashboard),
                 reality=Reality.sample(args.seed) if args.realistic else None)
     result = m.run(verbose=True)
@@ -90,7 +94,8 @@ def bench(args):
     from . import bench as b
 
     suites = {"walking": b.walking, "push": b.push_recovery, "missions": b.missions,
-              "realism": b.realism, "terrain": b.terrain, "delivery": b.delivery}
+              "realism": b.realism, "terrain": b.terrain, "grounds": b.grounds,
+              "delivery": b.delivery}
     for name in args.suite or suites:
         data = suites[name]()
         print(name, json.dumps({k: v for k, v in data.items() if k != "trials"}, indent=1))
@@ -122,6 +127,7 @@ def main(argv=None):
     c.add_argument("--video")
     c = command(course, "climb stairs or cross slabs that only the depth camera sees")
     c.add_argument("--seed", type=int, default=0, help="even: stairs, odd: slabs")
+    c.add_argument("--ground", choices=["ramp", "stones", "soft"], help="instead of stairs")
     c.add_argument("--realistic", action="store_true", help="a random imperfect robot")
     c.add_argument("--video")
     c.add_argument("--dashboard", help="write a video with camera image, map and live data")
@@ -132,8 +138,9 @@ def main(argv=None):
     c.add_argument("--video")
     c.add_argument("--dashboard", help="write a video with camera image, map and live data")
     c = command(bench, "run the benchmarks behind the README")
-    c.add_argument("suite", nargs="*", 
-                   help="walking, push, missions, realism, terrain, delivery (default: all)")
+    c.add_argument("suite", nargs="*",
+                   help="walking, push, missions, realism, terrain, grounds, delivery "
+                        "(default: all)")
     c.add_argument("--out", default="results")
 
     args = p.parse_args(argv)

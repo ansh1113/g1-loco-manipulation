@@ -56,7 +56,9 @@ class DepthCamera:
         mujoco.mj_multiRay(m, d, origin, (self.rays @ R.T).ravel(), group, 1, -1, geom, dist,
                            None, n, c.max_range)
         hit = geom >= 0
-        hit[hit] = m.geom_bodyid[geom[hit]] == 0  # drop what the robot sees of itself
+        # Drop what the robot sees of itself and of what it carries. Loose stones stay.
+        stays = [b == 0 or m.body(b).name.startswith("stone_") for b in range(m.nbody)]
+        hit[hit] = np.array(stays)[m.geom_bodyid[geom[hit]]]
         depth = dist * self.depth_scale
         noise = c.depth_noise + c.depth_noise_sq * depth**2
         dist = dist + self.rng.normal(0, 1, n) * noise / self.depth_scale
@@ -79,6 +81,9 @@ class MapConfig:
     origin: tuple = (-3.0, -4.0)
     seen: float = 0.4  # share of the sole that must be seen before it can be ruled out
     flatness: float = 0.008  # height range allowed under one foot (m), or half of it hangs
+    evenness: float = 0.006  # the same around a sloping plane: stricter, as a fit hides a part
+    ridge: float = 0.0025  # how far the middle of the sole may stand proud of its ends
+    max_slope: float = 0.27  # steepest ground to step on (m per m)
     foot_margin: float = 0.015
     spare_margin: float = 0.030  # wanted in addition, for a map that is a little off
     tall: float = 0.30  # sticks out this much above its surroundings: hits the body
@@ -120,6 +125,12 @@ class HeightMap:
         for b in scene.blocks:
             inside = (abs(x - b.x) <= b.half_x) & (abs(y - b.y) <= b.half_y)
             hm.height[inside] = np.maximum(hm.height[inside], b.height)
+        for s in scene.soft:
+            inside = (abs(x - s.x) <= s.half_x) & (abs(y - s.y) <= s.half_y)
+            hm.height[inside] = np.maximum(hm.height[inside], s.height)
+        for r in scene.ramps:
+            inside = (abs(x - r.x) <= r.half_x) & (abs(y - r.y) <= r.half_y)
+            hm.height[inside] = np.maximum(hm.height[inside], r.height_at(x)[inside])
         for o in scene.obstacles:
             inside = np.hypot(x - o.x, y - o.y) <= o.radius + c.cell / 2
             hm.height[inside] = np.maximum(hm.height[inside], o.height)
@@ -187,21 +198,51 @@ class HeightMap:
 
     # ----------------------------------------------------------------- queries
     def foothold(self, x: float, y: float, yaw: float, slack: float = 0.0) -> tuple[bool, float]:
-        """Is there room for a whole flat foot here, and at which height?"""
+        """Is there room for a whole foot here, and at which height?"""
+        return self.surface(x, y, yaw, slack)[:2]
+
+    def surface(self, x: float, y: float, yaw: float, slack: float = 0.0):
+        """The same, plus how the ground rises there along world x and y."""
         filled, _ = self._layers()
         cells = self.index(self._sole @ rot2(yaw).T + (x, y))
         h = filled[cells]
         known = self.count[cells] > 0
         z = float(np.median(h))
         if known.mean() < self.cfg.seen:
-            return True, z
-        sigma = math.sqrt(self.var[cells][known].mean())
-        allowed = self.cfg.flatness + slack + self.cfg.doubt * sigma
-        return bool(h[known].max() - h[known].min() < allowed), z
+            return True, z, (0.0, 0.0)
+        doubt = slack + self.cfg.doubt * math.sqrt(self.var[cells][known].mean())
+        if h[known].max() - h[known].min() < self.cfg.flatness + doubt:
+            return True, z, (0.0, 0.0)
+        at = np.stack(cells, -1) * self.cfg.cell + self.cfg.origin + self.cfg.cell / 2 - (x, y)
+        ok, centre, slope, _ = self._incline(h[None], known[None], at[None], doubt, yaw)
+        return (True, float(centre[0]), tuple(slope[0])) if ok[0] else (False, z, (0.0, 0.0))
+
+    def _incline(self, h, known, at, doubt, yaw):
+        """Fit a plane to every row of heights ``h``, measured at ``at`` relative to the sole
+        centre. Returns whether a foot can stand on it, height, slope and unevenness.
+
+        A ridge under the middle of the sole is a small unevenness, but the foot rocks on it.
+        Averages over the middle and the ends show it despite the noise of the map."""
+        w = known.astype(float)
+        n = np.maximum(w.sum(1), 1.0)[:, None]
+        p0, h0 = (w[..., None] * at).sum(1) / n, (w * h).sum(1)[:, None] / n
+        p, dh = at - p0[:, None], h - h0
+        xx, xy, yy = ((w * p[..., i] * p[..., j]).sum(1) for i, j in ((0, 0), (0, 1), (1, 1)))
+        xh, yh = ((w * p[..., i] * dh).sum(1) for i in (0, 1))
+        det = np.maximum(xx * yy - xy**2, 1e-12)
+        slope = np.stack([yy * xh - xy * yh, xx * yh - xy * xh], -1) / det[:, None]
+        off = dh - (p * slope[:, None]).sum(-1)
+        uneven = np.where(known, off, -np.inf).max(1) - np.where(known, off, np.inf).min(1)
+        middle = abs(at @ [math.cos(yaw), math.sin(yaw)]) < FOOT_HALF_LENGTH / 3
+        parts = [(off * w * part).sum(1) / np.maximum((w * part).sum(1), 1.0)
+                 for part in (middle, ~middle)]
+        ok = (uneven < self.cfg.evenness + doubt) & (parts[0] - parts[1] < self.cfg.ridge) & (
+            np.linalg.norm(slope, axis=1) < self.cfg.max_slope)
+        return ok, h0[:, 0] - (p0 * slope).sum(1), slope, uneven
 
     def sole_maps(self, yaw: float) -> tuple[np.ndarray, ...]:
         """For a foot centred on every cell: usable?, mean height, highest point, seen?,
-        roughness, and roughness including a spare margin around the sole.
+        roughness, roughness including a spare margin around the sole, and gradient.
 
         Same test as ``foothold`` with the heading rounded to 7.5 degrees, but for the whole
         map at once, which is what makes A* over thousands of footholds quick.
@@ -235,9 +276,25 @@ class HeightMap:
                 window = np.s_[i : i + nx, j : j + ny]
                 np.minimum(wide_low, h[window], out=wide_low, where=known[window] & seen)
                 np.maximum(wide_high, h[window], out=wide_high, where=known[window] & seen)
-            self._soles[k] = (~seen | (high - low < allowed), mean / n,
-                              np.maximum(high, mean / n), seen,
-                              np.where(seen, high - low, 0.0), wide_high - wide_low)
+            free, centre = ~seen | (high - low < allowed), mean / n
+            top, rough = np.maximum(high, centre), np.where(seen, high - low, 0.0)
+            wide_rough, gradient = wide_high - wide_low, np.zeros((nx, ny))
+            # What is not level may still be a ramp.
+            i, j = np.nonzero(~free & (high - low < 0.10))
+            if len(i):
+                doubt = (allowed - self.cfg.flatness)[i, j]
+                fits = []
+                for cells in (offsets, wide):
+                    a, b = i[:, None] + cells[:, 0], j[:, None] + cells[:, 1]
+                    at = np.broadcast_to((cells - pad) * self.cfg.cell, (len(i), len(cells), 2))
+                    fits.append(self._incline(h[a, b], known[a, b], at, doubt,
+                                              k * np.pi / 24))
+                ok, z, slope, uneven = fits[0]
+                i, j = i[ok], j[ok]
+                free[i, j], centre[i, j], rough[i, j] = True, z[ok], uneven[ok]
+                gradient[i, j] = np.linalg.norm(slope[ok], axis=-1)
+                top[i, j], wide_rough[i, j] = z[ok] + uneven[ok] / 2, fits[1][3][ok]
+            self._soles[k] = free, centre, top, seen, rough, wide_rough, gradient
         return self._soles[k]
 
     def cell(self, x: float, y: float) -> tuple[int, int]:
@@ -259,21 +316,22 @@ class HeightMap:
                 filled, footprint=np.hypot(i, j) * self.cfg.cell <= radius + 1e-9)
         return float(self._tops[n][self.index((x, y))])
 
-    def highest(self, start, end, yaw: float, margin: bool = True) -> float:
-        """Highest ground under the sole on a straight path between two foot positions.
-        Without ``margin``, only under the foot itself."""
+    def highest(self, start, end, yaw: float, margin: bool = True, slope=(0.0, 0.0)) -> float:
+        """How high the centre of a sole tilted by ``slope`` must be on a straight path between
+        two foot positions to clear the ground. Without ``margin``, only just."""
         filled, _ = self._layers()
         sole = (self._sole if margin else self._bare_sole) @ rot2(yaw).T
         s = np.linspace(0.0, 1.0, 9)[:, None, None]
         path = np.asarray(start) + s * (np.asarray(end) - start)
-        return float(filled[self.index(path + sole)].max())
+        return float((filled[self.index(path + sole)] - sole @ slope).max())
 
-    def way_clear(self, start, end, yaw: float, z: float) -> float:
+    def way_clear(self, start, end, yaw: float, z: float, slope=(0.0, 0.0)) -> float:
         """Share of a straight path that a sole at height ``z`` can move along freely."""
         filled, _ = self._layers()
         s = np.linspace(0.0, 1.0, 17)
         path = np.asarray(start) + s[:, None, None] * (np.asarray(end) - start)
-        blocked = filled[self.index(path + self._sole @ rot2(yaw).T)].max(1) > z
+        sole = self._sole @ rot2(yaw).T
+        blocked = (filled[self.index(path + sole)] - sole @ slope).max(1) > z
         return float(s[max(int(np.argmax(blocked)) - 1, 0)]) if blocked.any() else 1.0
 
     def safe_regions(self, x, y, yaw, height, rise: float, limit: float = 0.36,
@@ -291,17 +349,27 @@ class HeightMap:
         centres = np.stack([gx, gy], -1)[:, :, None] + self._sole
         cells = self.index(centres @ rot2(yaw).T + (x, y))
         h = filled[cells]
-        allowed = self.cfg.flatness + self.cfg.doubt * np.sqrt(self.var[cells].mean(2))
+        doubt = self.cfg.doubt * np.sqrt(self.var[cells].mean(2))
         known = self.count[cells] > 0
         spread = np.where(known, h, -np.inf).max(2) - np.where(known, h, np.inf).min(2)
-        free = (known.mean(2) < self.cfg.seen) | (spread < allowed)
-        z = np.median(h, 2)
+        free = (known.mean(2) < self.cfg.seen) | (spread < self.cfg.flatness + doubt)
+        z, slopes = np.median(h, 2), np.zeros((*free.shape, 2))
+        ramp = ~free & (spread < 0.10)
+        if ramp.any():
+            c = self.cfg
+            at = np.stack(cells, -1) * c.cell + c.origin + c.cell / 2 - (x, y)
+            at = (at - (np.stack([gx, gy], -1) @ rot2(yaw).T)[:, :, None])[ramp]
+            ok, centre, slope, _ = self._incline(h[ramp], known[ramp], at, doubt[ramp], yaw)
+            z[ramp] = np.where(ok, centre, z[ramp])
+            slopes[ramp] = np.where(ok[:, None], slope @ rot2(yaw), 0.0)  # in the foot frame
+            free[ramp] = ok
         free &= abs(z - height) <= rise
         room = ndimage.distance_transform_cdt(np.pad(free, 1))[1:-1, 1:-1]
         out: list = []
         while len(out) < most and room.any():
             i, j = np.unravel_index(np.argmax(room), room.shape)
-            (a, b), (c, d) = self._grow(free & (abs(z - z[i, j]) < 0.02), int(i), int(j))
+            plane = z[i, j] + slopes[i, j, 0] * (gx - gx[i, j]) + slopes[i, j, 1] * (gy - gy[i, j])
+            (a, b), (c, d) = self._grow(free & (abs(z - plane) < 0.02), int(i), int(j))
             room[a : b + 1, c : d + 1] = 0
             out.append(((float(reach[a]), float(reach[b])), (float(reach[c]), float(reach[d]))))
         return out

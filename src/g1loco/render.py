@@ -13,7 +13,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from .geometry import rotz
+from .geometry import on_slope
 from .model import FOOT_HALF_LENGTH, FOOT_HALF_WIDTH, Scene, build_model
 
 LEFT, RIGHT = (0.16, 0.47, 0.84, 0.55), (0.92, 0.41, 0.20, 0.55)
@@ -41,9 +41,9 @@ def _add(scene, kind, size, pos, mat, rgba):
 
 def _overlay(scene, frame):
     eye = np.eye(3)
-    for side, x, y, yaw, z in frame.get("footholds", ()):
+    for side, x, y, yaw, z, slope in frame.get("footholds", ()):
         _add(scene, mujoco.mjtGeom.mjGEOM_BOX, [FOOT_HALF_LENGTH, FOOT_HALF_WIDTH + 0.008, 0.002],
-             [x, y, z + 0.003], rotz(yaw), LEFT if side == "left" else RIGHT)
+             [x, y, z + 0.003], on_slope(yaw, slope), LEFT if side == "left" else RIGHT)
     com = frame["com"]
     disc = mujoco.mjtGeom.mjGEOM_CYLINDER
     _add(scene, disc, [0.016, 0.002, 0], [com[0], com[1], 0.007], eye, COM)

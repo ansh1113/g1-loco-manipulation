@@ -99,6 +99,7 @@ class Hardware:
 
     def __post_init__(self):
         r = self.reality
+        self.dt = self.m.opt.timestep  # one control tick
         self.rng = np.random.default_rng([r.seed, 3])
         n = len(self.ui)
         self.joint_offset = self.rng.normal(0, r.joint_offset, n)
@@ -115,7 +116,7 @@ class Hardware:
     def sense(self, d: mujoco.MjData) -> Measurement:
         """Noisy, delayed joint encoders and pelvis IMU."""
         r, rng = self.reality, self.rng
-        self.tilt_bias[2] += rng.normal(0, r.yaw_drift * np.sqrt(self.m.opt.timestep))
+        self.tilt_bias[2] += rng.normal(0, r.yaw_drift * np.sqrt(self.dt))
         error = np.zeros(4)
         mujoco.mju_axisAngle2Quat(error, np.array([1.0, 0, 0]), 0.0)
         tilt = self.tilt_bias + rng.normal(0, r.tilt_noise, 3)
@@ -153,6 +154,6 @@ class Hardware:
         target = np.clip(target, -self.limit, self.limit)
         if self.tau is None:
             self.tau = target.copy()
-        blend = 1.0 - np.exp(-self.m.opt.timestep / max(r.motor_lag, 1e-6))
+        blend = 1.0 - np.exp(-self.dt / max(r.motor_lag, 1e-6))
         self.tau += blend * (target - self.tau)
         return self.strength * self.tau
