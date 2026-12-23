@@ -99,6 +99,7 @@ class HeightMap:
         self.version = 0
         self._derived = None
         self._soles: dict = {}
+        self._tops: dict = {}  # highest point within a radius of every cell
         m = c.foot_margin
         gx = np.linspace(-FOOT_HALF_LENGTH - m, FOOT_HALF_LENGTH + m, 10)
         gy = np.linspace(-FOOT_HALF_WIDTH - 0.005 - m, FOOT_HALF_WIDTH + 0.005 + m, 5)
@@ -179,7 +180,7 @@ class HeightMap:
             if tall.any():
                 far = ndimage.distance_transform_edt(~tall) * self.cfg.cell
             self._derived = (self.version, filled, far)
-            self._soles = {}
+            self._soles, self._tops = {}, {}
         return self._derived[1:]
 
     # ----------------------------------------------------------------- queries
@@ -246,6 +247,16 @@ class HeightMap:
         """Distance from the body axis to the nearest tall object."""
         return float(self._layers()[1][self.index((x, y))])
 
+    def top(self, x: float, y: float, radius: float) -> float:
+        """Highest ground or object within ``radius`` of a point."""
+        filled, _ = self._layers()
+        n = int(radius / self.cfg.cell + 1e-9)
+        if n not in self._tops:  # for the whole map at once: planning asks thousands of times
+            i, j = np.mgrid[-n : n + 1, -n : n + 1]
+            self._tops[n] = ndimage.maximum_filter(
+                filled, footprint=np.hypot(i, j) * self.cfg.cell <= radius + 1e-9)
+        return float(self._tops[n][self.index((x, y))])
+
     def highest(self, start, end, yaw: float) -> float:
         """Highest ground under the sole on a straight path between two foot positions."""
         filled, _ = self._layers()
@@ -262,34 +273,48 @@ class HeightMap:
         blocked = filled[self.index(path + self._sole @ rot2(yaw).T)].max(1) > z
         return float(s[max(int(np.argmax(blocked)) - 1, 0)]) if blocked.any() else 1.0
 
-    def safe_region(self, x, y, yaw, limit: float = 0.24, step: float = 0.02):
-        """Box ((x_min, x_max), (y_min, y_max)) around a foothold, in the foot frame, inside
-        which the foot can land anywhere on the same surface."""
+    def safe_regions(self, x, y, yaw, height, rise: float, limit: float = 0.36,
+                     step: float = 0.02, most: int = 12):
+        """Boxes ((x_min, x_max), (y_min, y_max)) in the foot frame around a point, inside
+        which a foot can land anywhere on the same surface, at most ``rise`` above or below
+        ``height``.
+
+        Together they cover the free ground nearby; a box is as large as it can be.
+        """
         filled, _ = self._layers()
-        R = rot2(yaw)
         reach = np.arange(-limit, limit + 1e-9, step)
         gx, gy = np.meshgrid(reach, reach, indexing="ij")
         centres = np.stack([gx, gy], -1)[:, :, None] + self._sole
-        cells = self.index(centres @ R.T + (x, y))
+        cells = self.index(centres @ rot2(yaw).T + (x, y))
         h = filled[cells]
         allowed = self.cfg.flatness + self.cfg.doubt * np.sqrt(self.var[cells].mean(2))
-        z = np.median(filled[self.index(self._sole @ R.T + (x, y))])
         known = self.count[cells] > 0
         spread = np.where(known, h, -np.inf).max(2) - np.where(known, h, np.inf).min(2)
         free = (known.mean(2) < self.cfg.seen) | (spread < allowed)
-        free &= abs(np.median(h, 2) - z) < 0.02
-        mid = len(reach) // 2
-        lo, hi = [mid, mid], [mid, mid]
+        z = np.median(h, 2)
+        free &= abs(z - height) <= rise
+        room = ndimage.distance_transform_cdt(np.pad(free, 1))[1:-1, 1:-1]
+        out: list = []
+        while len(out) < most and room.any():
+            i, j = np.unravel_index(np.argmax(room), room.shape)
+            (a, b), (c, d) = self._grow(free & (abs(z - z[i, j]) < 0.02), int(i), int(j))
+            room[a : b + 1, c : d + 1] = 0
+            out.append(((float(reach[a]), float(reach[b])), (float(reach[c]), float(reach[d]))))
+        return out
+
+    @staticmethod
+    def _grow(free, i, j):
+        """Grow a box of free cells around cell (i, j); returns its index ranges."""
+        lo, hi = [i, j], [i, j]
         growing = [(0, -1), (0, 1), (1, -1), (1, 1)]
         while growing:
             for axis, sign in list(growing):
                 a, b = list(lo), list(hi)
                 edge = b if sign > 0 else a
                 edge[axis] += sign
-                if not 0 <= edge[axis] < len(reach):
-                    growing.remove((axis, sign))
-                elif free[a[0] : b[0] + 1, a[1] : b[1] + 1].all():
+                if (0 <= edge[axis] < free.shape[axis]
+                        and free[a[0] : b[0] + 1, a[1] : b[1] + 1].all()):
                     lo, hi = a, b
                 else:
                     growing.remove((axis, sign))
-        return tuple((float(reach[lo[k]]), float(reach[hi[k]])) for k in range(2))
+        return (lo[0], hi[0]), (lo[1], hi[1])

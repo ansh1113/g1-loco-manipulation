@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from multiprocessing import get_context
 from pathlib import Path
@@ -20,6 +21,7 @@ from .walking.gait import straight_steps
 
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
+FIRST_SEED = 1000  # scenes and robots that were never used for tuning or debugging
 MODES = ("preview", "mpc", "mpc_steps", "full", "rl")
 DIRECTIONS = np.arange(8) * 45  # degrees, 0 = forward, 90 = robot's left
 PUSH_TIMES = tuple(2.30 + 0.105 * k for k in range(8))  # spread over a full stride, both legs
@@ -32,7 +34,14 @@ def _pool(fn, jobs, workers=None):
     if workers == 1:
         return [fn(j) for j in jobs]
     with get_context("spawn").Pool(workers) as pool:
-        return pool.map(fn, jobs, chunksize=1)
+        out = []
+        for job, result in zip(jobs, pool.imap(fn, jobs), strict=True):
+            out.append(result)
+            if isinstance(result, dict):  # a long run: show how it is going
+                ok = result.get("completed", result.get("delivered"))
+                word = "ok" if ok else "FELL" if result["fallen"] else "MISSED"
+                print(f"  {len(out)}/{len(jobs)} {job} {word}", file=sys.stderr, flush=True)
+        return out
 
 
 # ------------------------------------------------------------------- push recovery
@@ -65,7 +74,7 @@ def _push_trial(job):
 def push_recovery(modes=MODES, impulses=(5, 10, 15, 20), times=PUSH_TIMES, workers=None,
                   realistic: bool = False) -> dict:
     cases = [(float(d), t) for d in DIRECTIONS for t in times]
-    jobs = [(m, float(j), d, t, 200 + k if realistic else None)
+    jobs = [(m, float(j), d, t, FIRST_SEED + k if realistic else None)
             for m in modes for j in impulses for k, (d, t) in enumerate(cases)]
     ok = np.array(_pool(_push_trial, jobs, workers), dtype=float)
     ok = ok.reshape(len(modes), len(impulses), len(DIRECTIONS), len(times))
@@ -185,7 +194,7 @@ def _mission_trial(job) -> dict:
     }
 
 
-def missions(n: int = 24, workers=None, first_seed: int = 200, realistic: bool = False,
+def missions(n: int = 24, workers=None, first_seed: int = FIRST_SEED, realistic: bool = False,
              vision: bool = False, kind: str = "clutter") -> dict:
     jobs = [(kind, s, realistic, vision) for s in range(first_seed, first_seed + n)]
     trials = _pool(_mission_trial, jobs, workers)
@@ -224,7 +233,7 @@ def _delivery_trial(job) -> dict:
             "error_m": r.error if done else None, "tilt_deg": r.tilt if done else None}
 
 
-def deliveries(n: int = 24, workers=None, first_seed: int = 200, realistic: bool = False,
+def deliveries(n: int = 24, workers=None, first_seed: int = FIRST_SEED, realistic: bool = False,
                vision: bool = False) -> dict:
     jobs = [(s, realistic, vision) for s in range(first_seed, first_seed + n)]
     trials = _pool(_delivery_trial, jobs, workers)

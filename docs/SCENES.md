@@ -5,8 +5,9 @@ What the words in the results mean, and how to see any of it yourself.
 ## Scenes
 
 A **scene** is one randomly generated test setup: where the obstacles stand, how high the steps
-are, where the can is. A **seed** is the number that generates it, so seed 203 is the same scene
-on every computer. The benchmarks use seeds 200 to 223 of each kind. These are the first four:
+are, where the can is. A **seed** is the number that generates it, so seed 1003 is the same scene
+on every computer. The benchmarks use seeds 1000 to 1023 of each kind, which were
+never used for tuning or debugging. These are the first four:
 
 ![Twelve benchmark scenes: missions, terrain and delivery](media/scenes.png)
 
@@ -52,8 +53,8 @@ is, and where the can is, both with 5 mm noise.
 ## Watch any scene
 
 ```bash
-g1loco course --seed 201 --realistic --dashboard slabs.mp4
-g1loco deliver --seed 203 --realistic --dashboard delivery.mp4
+g1loco course --seed 1001 --realistic --dashboard slabs.mp4
+g1loco deliver --seed 1003 --realistic --dashboard delivery.mp4
 ```
 
 Without `--realistic` you get the ideal robot. With `--video` instead of `--dashboard` you get

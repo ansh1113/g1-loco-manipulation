@@ -49,6 +49,9 @@ class MPCConfig:
     step_out: float = 0.60
     swing_speed: float = 3.0  # retargeting budget for the foot in flight (m/s)
     obstacle_margin: float = 0.03
+    ways: int = 6  # ways around a blocked foothold to compare
+    w_violation: float = 1e4  # price of missing a soft limit when comparing them (1/m^2)
+    w_switch: float = 5.0  # price of moving the foothold away from its present target (1/m^2)
 
 
 @dataclass
@@ -83,7 +86,11 @@ class WalkingMPC:
 
     def solve(self, t: float, com, vel, zmp_prev, gait: Gait, ref, plan_steps: list,
               swing_xy=None, world_plan=None, regions=None) -> MPCResult:
-        """``ref(times) -> (pos, vel)``; ``plan_steps[i]`` is the nominal xy of contact i."""
+        """``ref(times) -> (pos, vel)``; ``plan_steps[i]`` is the nominal xy of contact i.
+
+        ``regions(i, xy)`` returns nothing if contact i can land at ``xy``, and otherwise a
+        choice of places where it can, each a list of (normal, low, high).
+        """
         cfg, n, w = self.cfg, self.cfg.n, self.omega
         mids = t + (np.arange(n) + 0.5) * cfg.dt
         mids[0] = t + 0.005  # the first ZMP is applied right away
@@ -215,43 +222,110 @@ class WalkingMPC:
                     here = gait.contacts[i].xy[ax]
                     # never exclude the current target
                     add(row, min(swing_xy[ax] - budget, here), max(swing_xy[ax] + budget, here))
-            safe = plan_steps if world_plan is None else world_plan
-            self._obstacle_rows(gait.contacts[i], safe[i], j, nz, add)
-            if regions and i in regions:  # stay on the surface chosen by the planner
-                centre, yaw, box = regions[i]
-                for axis, (low, high) in zip(rot2(yaw).T, box, strict=True):
-                    row = np.zeros(2 * nz)
-                    row[j], row[nz + j] = axis
-                    add(row, axis @ centre + low, axis @ centre + high, SOFT)
 
-        A = np.array(rows)
-        x, _, flag, _ = daqp.solve(
-            H, g, A, np.r_[np.full(2 * nz, INF), hi], np.r_[np.full(2 * nz, -INF), lo],
-            np.r_[np.zeros(2 * nz), sense].astype(np.int32),
-        )
-        if flag <= 0 or not np.all(np.isfinite(x)):
+        fixed_rows = np.array(rows), np.array(lo), np.array(hi), np.array(sense)
+
+        def optimise(extra: list[tuple]):
+            """Solve with extra rows (contact, normal, low, high) on the footholds."""
+            A = np.zeros((len(extra), 2 * nz))
+            for row, (i, normal, _, _) in zip(A, extra, strict=True):
+                row[col[i]], row[nz + col[i]] = normal
+            A = np.vstack([fixed_rows[0], A])
+            low = np.r_[fixed_rows[1], [e[2] for e in extra]]
+            high = np.r_[fixed_rows[2], [e[3] for e in extra]]
+            soft = np.r_[fixed_rows[3], np.full(len(extra), SOFT)]
+            x, _, flag, _ = daqp.solve(
+                H, g, A, np.r_[np.full(2 * nz, INF), high], np.r_[np.full(2 * nz, -INF), low],
+                np.r_[np.zeros(2 * nz), soft].astype(np.int32),
+            )
+            if flag <= 0 or not np.all(np.isfinite(x)):
+                return None, INF
+            excess = np.maximum(0.0, np.maximum(A @ x - high, low - A @ x))[soft > 0]
+            return x, 0.5 * x @ H @ x + g @ x + cfg.w_violation * excess @ excess
+
+        x, _ = optimise([])
+        if x is not None and m:
+            safe = plan_steps if world_plan is None else world_plan
+            x = self._avoid(x, variable, col, nz, gait, safe, regions, optimise)
+        if x is None:
             self.failures += 1
             return MPCResult(np.zeros((n, 2)), free[:, 0], {}, False)
         X = x.reshape(2, nz).T
         return MPCResult(X[:n], free[:, 0] + Gp @ X[:n], {i: X[j] for i, j in col.items()}, True)
+
+    # ---------------------------------------------------------------- footholds
+    def _avoid(self, x, variable, col, nz, gait, safe, regions, optimise):
+        """Move footholds off obstacles and edges in the way that costs the least balance.
+
+        The free ground is not convex, so no single linear constraint describes it. Fixing one
+        in advance, around the planned foothold, can forbid the very step that keeps the robot
+        up. Instead, take the best footholds for balance, and only where one is blocked compare
+        the ways around, one QP each.
+        """
+        extra: list[tuple] = []
+        settled = set()
+        for _ in range(2 * len(variable)):
+            blocked = None
+            for i in variable:
+                if i in settled:
+                    continue
+                xy = np.array([x[col[i]], x[nz + col[i]]])
+                options = self._ways_around(gait.contacts[i], xy, safe[i])
+                if regions is not None and not options:
+                    options = regions(i, xy)
+                if options:
+                    blocked = i, options
+                    break
+            if blocked is None:
+                break
+            i, options = blocked
+            best = None
+            for rows in options.values():
+                y, cost = optimise(extra + [(i, *r) for r in rows])
+                if y is None:
+                    continue
+                move = np.array([y[col[i]], y[nz + col[i]]]) - gait.contacts[i].xy
+                cost += self.cfg.w_switch * move @ move  # do not keep changing its mind
+                if best is None or cost < best[0]:
+                    best = cost, y, rows
+            if best is None:
+                break
+            _, x, rows = best
+            settled.add(i)
+            extra += [(i, *r) for r in rows]
+        return x
+
+    def _ways_around(self, step, xy, nominal) -> dict:
+        """Half-planes that would clear the obstacles under a foothold; empty if it is free."""
+        half = np.array([FOOT_HALF_LENGTH, FOOT_HALF_WIDTH + 0.01])
+        R = rot2(step.yaw)
+
+        def gap(p, ob):
+            local = np.abs(R.T @ (np.asarray(p) - ob_xy))
+            return float(np.linalg.norm(np.maximum(local - half, 0.0))) - ob.radius
+
+        out: dict = {}
+        for k, ob in enumerate(self.obstacles):
+            ob_xy = np.array([ob.x, ob.y])
+            if np.linalg.norm(xy - ob_xy) > ob.radius + 0.25:
+                continue
+            margin = min(self.cfg.obstacle_margin, max(gap(nominal, ob), 0.0))
+            if gap(xy, ob) >= margin - 1e-3:
+                continue
+            ways = []
+            for a in range(12):
+                local = np.array([np.cos(a * np.pi / 6), np.sin(a * np.pi / 6)])
+                normal = R @ local
+                if ob.blocks_body and normal @ (np.asarray(nominal) - ob_xy) <= 0.0:
+                    continue  # stay on the planned side of anything the body cannot pass over
+                low = normal @ ob_xy + ob.radius + margin + np.abs(local) @ half
+                ways.append((low - normal @ xy, (k, a), [(normal, low, INF)]))
+            ways.sort(key=lambda w: w[0])
+            return {name: rows for _, name, rows in ways[: self.cfg.ways]}
+        return out
 
     def reach(self, side: str):
         """Landing region ((xmin, xmax), (ymin, ymax)) in the stance foot frame."""
         c = self.cfg
         lateral = (c.step_in, c.step_out) if SIGN[side] > 0 else (-c.step_out, -c.step_in)
         return (-c.step_back, c.step_forward), lateral
-
-    def _obstacle_rows(self, step, nominal, j, nz, add):
-        """Linearised foothold clearance: stay on the planned (safe) side of obstacles."""
-        for ob in self.obstacles:
-            d = np.asarray(nominal) - [ob.x, ob.y]
-            dist = np.linalg.norm(d)
-            if dist > ob.radius + 0.6 or dist < 1e-6:
-                continue
-            normal = d / dist
-            local = np.abs(rot2(step.yaw).T @ normal)
-            clearance = (ob.radius + local @ [FOOT_HALF_LENGTH, FOOT_HALF_WIDTH + 0.01]
-                         + self.cfg.obstacle_margin)
-            row = np.zeros(2 * nz)
-            row[j], row[nz + j] = normal
-            add(row, min(normal @ [ob.x, ob.y] + clearance, normal @ nominal), INF, SOFT)

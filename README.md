@@ -23,17 +23,22 @@ to read these videos.
 
 ## Results
 
-Measured in MuJoCo with the full 29-joint model. Raw numbers are in [`results/`](results).
+Measured in MuJoCo with the full 29-joint model, on 24 scenes and 24 random robots (seeds 1000 to
+1023) that were never used for tuning or debugging. Raw numbers are in [`results/`](results).
+
+| Everything together | Succeeded | Falls |
+|---|---:|---:|
+| Deliveries, stairs, slabs and cluttered missions | **190 / 192** | 2 |
 
 ### Pick up, carry, set down
 
-Random object (0.2 to 0.6 kg), stand heights and clutter, 24 new scenes per row:
+Random object (0.2 to 0.6 kg), stand heights and clutter, 24 scenes per row:
 
 | Robot | Picked up | Delivered upright | Falls | Placement error (median) |
 |---|---:|---:|---:|---:|
-| Ideal | **24 / 24** | **23 / 24** | 1 | 9 mm |
-| Random imperfect robots | **24 / 24** | **23 / 24** | 1 | 14 mm |
-| Random imperfect robots, obstacles found by camera | **24 / 24** | **20 / 24** | 3 | 17 mm |
+| Ideal | **24 / 24** | **24 / 24** | 0 | 8 mm |
+| Random imperfect robots | **24 / 24** | **24 / 24** | 0 | 15 mm |
+| Random imperfect robots, obstacles found by camera | **24 / 24** | **23 / 24** | 1 | 14 mm |
 
 "Imperfect" means noisy and delayed sensors, laggy motors, an estimated state, and wrong
 masses, balance point, motor strength and friction. The controller is not told which robot it
@@ -41,26 +46,31 @@ got. The full list is in [`docs/DESIGN.md`](docs/DESIGN.md).
 
 ### Stairs and uneven slabs
 
-Random imperfect robots completed **20 of 24** random courses, with stair risers of 3 to 8 cm
-or slabs up to 6 cm high, seen only by the depth camera. These courses were also used for
-tuning, so expect somewhat less on new ones.
+Random courses with stair risers of 3 to 8 cm or slabs up to 6 cm high. The robot knows them only
+from its own depth camera.
 
-### Reach and walk, ideal robot
+| Robot | Courses completed | Falls |
+|---|---:|---:|
+| Ideal | **24 / 24** | 0 |
+| Random imperfect robots | **23 / 24** | 1 |
 
-| Random missions (2 targets, 6 obstacles each) | |
-|---|---|
-| Missions completed | **24 / 24** |
-| Targets touched | **48 / 48** |
-| Falls | **0** in 531 planned footsteps |
-| Palm error at the target | 3.8 mm median, 5.2 mm worst |
+### Reach and walk
 
-| 2 m walk | |
+Random missions with 2 targets to touch and 6 obstacles each:
+
+| Robot | Missions completed | Targets touched | Falls | Palm error (median) |
+|---|---:|---:|---:|---:|
+| Ideal | **24 / 24** | **48 / 48** | 0 | 3.9 mm |
+| Random imperfect robots | **24 / 24** | **48 / 48** | 0 | 6.1 mm |
+| Random imperfect robots, obstacles found by camera | **24 / 24** | **48 / 48** | 0 | 6.3 mm |
+
+| 2 m walk, ideal robot | |
 |---|---|
 | Speed | 0.31 m/s average, including start and stop |
 | Final position error | 9 mm |
 | Centre-of-mass tracking error | 10 mm RMS |
 | Peak joint torque | 80 % of the limit |
-| Simulation speed | 2× real time on one CPU core |
+| Simulation speed | 0.8× real time on one core of a cloud machine |
 
 ### Push recovery, against RL
 
@@ -68,23 +78,28 @@ tuning, so expect somewhat less on new ones.
 
 | Pushes survived (64 per cell) | 5 N·s | 10 N·s | 15 N·s | 20 N·s |
 |---|---:|---:|---:|---:|
-| ZMP preview only | 27 % | 11 % | 0 % | 0 % |
+| ZMP preview only | 27 % | 12 % | 0 % | 0 % |
 | MPC, fixed steps | 13 % | 0 % | 0 % | 0 % |
-| + step position | 100 % | 94 % | 69 % | 34 % |
-| **+ step timing (this project)** | **100 %** | **100 %** | **95 %** | **78 %** |
-| Unitree pretrained RL policy | 100 % | 100 % | 98 % | 95 % |
+| + step position | 100 % | 94 % | 73 % | 34 % |
+| **+ step timing (this project)** | **100 %** | **100 %** | **92 %** | **86 %** |
+| Unitree pretrained RL policy | 100 % | 98 % | 92 % | 91 % |
+| *On random imperfect robots:* | | | | |
+| **This project** | **100 %** | **100 %** | **88 %** | **69 %** |
+| Unitree pretrained RL policy | 100 % | 97 % | 94 % | 80 % |
 
 - **Stepping is what saves the robot.** Feedback on the ZMP alone runs out of foot to push
-  against. Choosing where to step helps most, and choosing when adds up to 44 points.
-- **Up to 15 N·s it nearly matches the RL policy**, whose training config includes random
-  pushes. At 20 N·s the RL policy is still clearly ahead.
-- **The remaining weak spot is a hard sideways shove.** At 20 N·s it survives 5 of 16 shoves
-  straight to the left or right, and 45 of 48 in all other directions.
+  against. Choosing where to step helps most, and choosing when adds up to 52 points.
+- **On the ideal robot it is close to the RL policy**, whose training config includes random
+  pushes: equal at 15 N·s and 3 shoves of 64 behind at 20 N·s. On imperfect robots the RL policy
+  is clearly ahead at 20 N·s. Part of the small gap comes from the solid soles used here
+  ([why](docs/DESIGN.md#changes-to-the-simulated-robot)): with the original four-point feet the
+  RL policy survived 95 % at 20 N·s, not 91 %.
+- **The remaining weak spot is a hard sideways shove.** At 20 N·s it survives 7 of 16 shoves
+  straight to the left or right, and all 48 in the other directions.
 
 How to read this: the pushes cover 8 directions and 8 moments of a full stride, so both legs
 are tested. Gains were tuned on separate pushes and on the full controller only, so the
-ablations could improve with their own tuning. The random missions use seeds 200-223, which
-were never used for tuning or debugging. The RL policy drives only the 12 leg joints and
+ablations could improve with their own tuning. The RL policy drives only the 12 leg joints and
 follows a velocity command rather than footsteps.
 
 ![Missions, terrain and delivery scenes](docs/media/scenes.png)
@@ -131,8 +146,10 @@ Add `--video out.mp4` to any command except `bench`, or `--dashboard out.mp4` to
 
 - **Not tested on hardware.** Noise, delays, motor lag and model errors are simulated, but motor
   heat, flexing parts, real camera artefacts and safety systems are not.
-- **Terrain is the weakest part.** Some imperfect robots still fall on stairs or slabs. Ramps,
-  loose stones and soft ground are not covered.
+- **A rushed step over an obstacle can still trip it.** To catch its balance the robot shortens a
+  step, and the foot may then be too low to clear what it is crossing. That caused the fall in the
+  delivery benchmark. The other fall, on stairs, was the same random robot (1020).
+- **Hard, flat ground only.** Ramps, loose stones and soft ground are not covered.
 - **Simple objects.** It grasps upright cylinders on clear stands. Their position is given with
   5 mm noise, not recognised from camera images.
 

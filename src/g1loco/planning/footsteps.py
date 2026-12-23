@@ -67,6 +67,16 @@ class Plan:
     body_path: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))
 
 
+@dataclass
+class Load:
+    """What a hand holds out in front of the body while walking, as an upright cylinder."""
+
+    x: float  # in the body frame
+    y: float
+    radius: float  # of object and hand together, with some margin
+    underside: float  # height above the ground
+
+
 class FootstepPlanner:
     def __init__(self, obstacles: list[Obstacle] | None = None,
                  config: PlannerConfig | None = None):
@@ -77,6 +87,7 @@ class FootstepPlanner:
         # Longest body displacement of any snapped edge: normalises the step-count bound.
         self.max_disp = max(a[5] for per in self._actions.values() for h in per for a in h)
         self._free_cache: dict = {}
+        self.load: Load | None = None
 
     # ------------------------------------------------------------------ lattice
     def body(self, x, y, h, side):
@@ -138,18 +149,27 @@ class FootstepPlanner:
                 return False
         return True
 
-    def body_free(self, bx, by) -> bool:
+    def body_free(self, bx, by, yaw) -> bool:
+        """Do the body, and whatever it carries, keep clear of everything tall?"""
         return all(
             math.hypot(ob.x - bx, ob.y - by) >= ob.radius + self.cfg.body_radius
             for ob in self.obstacles if ob.blocks_body
-        )
+        ) and (self.load is None or self._load_free(*self._load_at(bx, by, yaw)))
+
+    def _load_at(self, bx, by, yaw) -> tuple[float, float]:
+        c, s = math.cos(yaw), math.sin(yaw)
+        return bx + c * self.load.x - s * self.load.y, by + s * self.load.x + c * self.load.y
+
+    def _load_free(self, x, y) -> bool:
+        return all(math.hypot(ob.x - x, ob.y - y) >= ob.radius + self.load.radius
+                   for ob in self.obstacles if ob.height > self.load.underside)
 
     def _pose_free(self, ix, iy, h, side) -> bool:
         key = (ix, iy, h, side)
         if key not in self._free_cache:
             x, y = ix * self.cfg.cell, iy * self.cfg.cell
             self._free_cache[key] = self.foot_free(x, y, h * self.dtheta) and self.body_free(
-                *self.body(x, y, h, side)
+                *self.body(x, y, h, side), h * self.dtheta
             )
         return self._free_cache[key]
 

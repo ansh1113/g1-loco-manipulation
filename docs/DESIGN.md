@@ -118,9 +118,14 @@ small Kalman filter that also tracks how much it can be trusted.
 - **Planning:** the same A*, with extra cost for climbing, roughness and landing near an edge.
 - **Replanning:** when new images invalidate a coming foothold, the remaining steps are planned
   again in mid-stride, preferring to start in the direction the robot is already moving.
-- **Balance:** the MPC may only move a foothold within the flat patch around it.
+- **Balance:** the MPC first picks the footholds that are best for balance. Only if one of them
+  is on an edge or an obstacle does it compare the free patches around it, one QP each, and take
+  the cheapest. The patches stay the same during a step and moving the target has a price, so the
+  foot does not chase a new landing spot every few milliseconds.
 - **Swing:** the foot rises before it moves over a riser and lowers only after its heel has
-  passed an edge. Early contact is believed only if the foot can be near the ground.
+  passed an edge. That is checked for the real foot, which trails its reference by a few
+  centimetres. The foot steps over low things only: brushing past a table does not make it kick
+  up. Early contact is believed only if the foot can be near the ground.
 
 With the camera on, neither planner nor controller is told about obstacles or terrain. Target
 positions are given, as seen from the robot with 5 mm noise.
@@ -134,12 +139,25 @@ joints. The 14 finger motors have their own torque-limited controller, which set
 2. Approach with a level hand from behind, close two fingers around the front and the thumb
    from behind, lift, and pull back clear of the stand.
 3. Check that the fingers stopped early: closing fully means an empty hand.
-4. Walk with the arm held still. The object's weight is not modelled. The learned balance
-   offset absorbs it.
+4. Walk with the arm held still. The object's weight is not modelled: the arm keeps the extra
+   effort it needed at pickup, and the learned balance offset absorbs the rest. The planner keeps
+   the object and the hand clear of anything they could hit. If that leaves no way, for example
+   because the destination is higher, the robot raises the object and looks again.
 5. Above the destination, turn the hand until the *object* is upright, since it
-   can swing far over in the hand while walking. Aim its underside, lower it, let go.
+   can swing far over in the hand while walking. Aim its underside, lower it, let go. Take the
+   palm off sideways before pulling back, or the hand knocks the object over.
 
 Step 5 mattered most: aiming the hand instead of the object made most objects topple.
+
+## Changes to the simulated robot
+
+- **Solid soles.** The original model touches the ground with four points per foot and nothing in
+  between, so a foot whose toes were 1 cm past a step edge tipped over the edge. Each sole now also
+  has a thin box, 1 mm above the points. On flat ground the points still carry the foot.
+- **Firm grip.** Scenes with an object use MuJoCo's recommended contact settings for grasping
+  (elliptic friction cones, `impratio` 10). With the defaults, a held can creeps out of the hand.
+- **Knees never straighten fully** (a limit in the controller). The model's knee can bend slightly
+  backwards, and a leg that got there could no longer lift its foot.
 
 ## Assumptions
 

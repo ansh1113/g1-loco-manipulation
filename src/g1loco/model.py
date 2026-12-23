@@ -21,7 +21,10 @@ SIGN = {"left": 1.0, "right": -1.0}
 SOLE_OFFSET = np.array([0.035, 0.0, -0.035])  # sole centre in the ankle_roll frame
 FOOT_HALF_LENGTH = 0.085
 FOOT_HALF_WIDTH = 0.025  # heel spheres sit at +-25 mm, toe spheres at +-30 mm
+SOLE_THICKNESS = 0.012
+SOLE_RECESS = 0.001
 HAND_OFFSET = np.array([0.11, 0.0, 0.0])  # palm centre in the wrist_yaw frame
+STRAIGHTEST_KNEE = 0.15  # rad, the controller never straightens a leg further
 NOMINAL_STANCE_WIDTH = 0.22
 
 
@@ -86,11 +89,27 @@ def build_model(scene: Scene | None = None, controlled: bool = False) -> mujoco.
         for joint in [j for j in spec.joints if "_hand_" in j.name]:
             spec.delete(joint)
     spec.option.timestep = scene.timestep
+    if scene.items:
+        # MuJoCo's default friction is soft enough for a held object to creep out of a firm
+        # grip, several millimetres per second. These are its recommended settings for grasping.
+        spec.option.cone = mujoco.mjtCone.mjCONE_ELLIPTIC
+        spec.option.impratio = 10.0
     for act in spec.actuators:
         act.set_to_motor()
         act.ctrllimited = mujoco.mjtLimited.mjLIMITED_FALSE
     for key in list(spec.keys):
         spec.delete(key)
+    for side in SIDES:
+        # The original foot touches the ground with four corner points only, so a step edge
+        # just inside the toes finds nothing to press on and the foot tips over it. Fill in
+        # the sole, a little higher than the points: they still carry the foot on flat ground.
+        foot = spec.body(f"{side}_ankle_roll_link")
+        foot.add_geom(
+            name=f"{side}_sole", type=mujoco.mjtGeom.mjGEOM_BOX, mass=0.0, group=3,
+            size=[FOOT_HALF_LENGTH, FOOT_HALF_WIDTH, SOLE_THICKNESS / 2],
+            pos=SOLE_OFFSET + [0.0, 0.0, SOLE_RECESS + SOLE_THICKNESS / 2],
+            friction=[0.6, 0.005, 0.0001], priority=1, condim=3,
+        )
 
     spec.visual.headlight.ambient = [0.35, 0.35, 0.35]
     spec.visual.headlight.diffuse = [0.55, 0.55, 0.55]
@@ -188,6 +207,10 @@ class Robot:
         assert np.array_equal(m.jnt_dofadr[jnt], np.arange(6, m.nv)), "unexpected joint order"
         self.q_min, self.q_max = m.jnt_range[jnt].T.copy()
         self.joint_names = [m.joint(j).name for j in jnt]
+        # The knee can bend slightly backwards. A leg that gets there can no longer be
+        # shortened by bending the right way, so the foot would drag instead of lifting.
+        knees = ["knee" in n for n in self.joint_names]
+        self.q_min[knees] = np.maximum(self.q_min[knees], STRAIGHTEST_KNEE)
         self.q_stand = standing_posture(m, crouch)
         self.M = np.zeros((m.nv, m.nv))
         # Contact points in the ankle frame, projected onto the sole plane.

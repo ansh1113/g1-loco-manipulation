@@ -92,6 +92,15 @@ def test_mpc_steps_in_the_direction_of_a_push():
     assert left.steps[2][1] > calm.steps[2][1] + 0.03
 
 
+def test_an_obstacle_that_is_not_in_the_way_changes_nothing():
+    """The step that is best for balance is free here, so it has to be taken as it is."""
+    push = (0.0, 0.2)
+    _, clear, plan = _mpc_solution(MPCConfig(), vel=push)
+    beside = Obstacle(plan[2][0] + 0.182, plan[2][1] + 0.105, 0.06)
+    _, sol, _ = _mpc_solution(MPCConfig(), vel=push, obstacles=[beside])
+    assert np.allclose(sol.steps[2], clear.steps[2], atol=1e-6)
+
+
 def test_mpc_recovery_step_avoids_obstacle():
     ob = Obstacle(0.42, 0.11, 0.08, 0.1)
     _, free, _ = _mpc_solution(MPCConfig(), vel=(0.4, 0.0))

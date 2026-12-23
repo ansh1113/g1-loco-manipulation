@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from .control.wbc import Task, WBCConfig, WBCResult, WholeBodyController, pose_task
-from .geometry import convex_hull, polygon_margin, rect, rot_log, rotz, wrap, yaw_of
+from .geometry import convex_hull, polygon_margin, rect, rot2, rot_log, rotz, wrap, yaw_of
 from .model import FOOT_HALF_LENGTH, FOOT_HALF_WIDTH, HAND_OFFSET, SIDES, Obstacle, Robot
 from .perception import HeightMap
 from .realism import MotorCommand
@@ -41,6 +41,8 @@ class ControllerConfig:
     swing_height: float = 0.07
     edge_clearance: float = 0.015  # height above an edge before the foot moves over it (m)
     step_over: float = 0.05  # extra lift above a low obstacle the foot passes near (m)
+    max_lift: float = 0.11  # height of what the swing foot may step over (m)
+    max_rise: float = 0.09  # height difference between consecutive footholds (m)
     max_correction: float = 0.05  # how fast the walk returns to the plan (m per step)
     lock_time: float = 0.05  # foothold frozen this long before touchdown
     motor_damping: float = 1.5  # N m s/rad, closed inside the drives (only with a Reality)
@@ -59,6 +61,7 @@ class ControllerConfig:
     w_hand_level: float = 5.0  # orientation of a hand that holds something
     w_arm_reaching: float = 0.02  # posture weight of an arm that has a hand task
     hand_ki: float = 400.0
+    hold_ki: float = 150.0  # the same for the joints of an arm that carries something
     accept_offset: float = 0.08  # m off plan that is never worth extra steps
     accept_stopping: float = 0.20  # the same when the last step is next: it is braking already
     max_extra_steps: int = 12  # added to one plan while returning to it after a stumble
@@ -89,6 +92,9 @@ class LocoManipController:
         self.hand_rot: dict[str, np.ndarray] = {}  # side -> hand orientation (optional)
         self.hand_point = {s: HAND_OFFSET.copy() for s in SIDES}  # what hand_refs refer to
         self.hand_integral = {s: np.zeros(3) for s in SIDES}
+        self.holding: set[str] = set()  # arms that keep their pose under an unknown load
+        self.hold_integral = np.zeros(robot.nu)
+        self.effort = np.zeros(robot.nu)  # joint accelerations asked for lately, on average
         self.arm_joints = {
             s: [i for i, n in enumerate(robot.joint_names)
                 if n.startswith(s) and any(k in n for k in ("shoulder", "elbow", "wrist"))]
@@ -106,7 +112,7 @@ class LocoManipController:
         large = robot.tau_max > 30
         self.motor_damping = np.where(large, 1.0, 0.3) * self.cfg.motor_damping
         self.terrain: HeightMap | None = None  # None: flat floor
-        self._regions: dict = {}
+        self._regions: dict = {}  # contact -> (what it was made for, boxes to land in)
 
     @staticmethod
     def _joint_weight(name: str) -> float:
@@ -148,6 +154,7 @@ class LocoManipController:
         self.world_plan = [c.xy.copy() for c in self.gait.contacts]
         self.plan_xy = [p.copy() for p in self.world_plan]
         self.extra_steps = 0
+        self._regions = {}
         self.swing = self.swing_index = None
         self._plan_reference()
 
@@ -293,6 +300,7 @@ class LocoManipController:
         result = self.wbc.solve(stance, tasks)
         expected = r.J_com @ result.qdd + r.com_bias
         self.expected_vel = vel + expected[:2] * cfg.dt
+        self.effort += cfg.dt / 0.1 * (result.qdd[6:] - self.effort)
         self.t += cfg.dt
         self.tick += 1
         return result
@@ -361,6 +369,23 @@ class LocoManipController:
         if abs(T - remaining) > cfg.step_timing.deadband:
             self._retime(T - remaining)
 
+    def hold(self, side: str) -> None:
+        """Stop guiding a hand and keep its arm as it is, with whatever it carries.
+
+        In a steady pose, every acceleration still asked for is really the weight of something
+        the model does not know about. Keep it, or the arm would sag by several centimetres.
+        """
+        joints = self.arm_joints[side]
+        self.q_ref[joints] = self.robot.d.qpos[7:][joints]
+        self.hold_integral[joints] = self.effort[joints]
+        self.holding.add(side)
+        self.hand_refs.pop(side, None)
+        self.hand_rot.pop(side, None)
+
+    def release(self, side: str) -> None:
+        self.holding.discard(side)
+        self.hold_integral[self.arm_joints[side]] = 0.0
+
     def _learn_offset(self, vel) -> None:
         """Learn a steady balance error (wrong masses, weak motors, sensor offsets).
 
@@ -401,7 +426,8 @@ class LocoManipController:
         swing_xy = self.swing.s[0, :2] if self.swing is not None else None
         sol = self.mpc.solve(self.t, com, vel, self.zmp_cmd, g,
                              lambda s: self.reference(s)[:2], self.plan_xy, swing_xy,
-                             self.world_plan, self._landing_regions())
+                             self.world_plan,
+                             None if self.terrain is None else self._landing_options)
         self.mpc_solution = sol
         if not sol.ok:
             return
@@ -412,19 +438,24 @@ class LocoManipController:
             c = g.contacts[i]
             g.contacts[i] = self._footstep(c.side, xy, c.yaw, c.z)
 
-    def _landing_regions(self) -> dict | None:
-        """Around each planned foothold, the box that stays on the same surface."""
-        if self.terrain is None:
-            return None
-        out, g = {}, self.gait
-        for i in range(self.committed, min(self.committed + 4, len(g.contacts))):
-            c, p = g.contacts[i], self.world_plan[i]
-            key = (i, self.terrain.version, *p)
-            out[i] = self._regions.get(i)
-            if out[i] is None or out[i][0] != key:
-                out[i] = (key, (p, c.yaw, self.terrain.safe_region(*p, c.yaw)))
-        self._regions = out
-        return {i: region for i, (_, region) in out.items()}
+    def _landing_options(self, i: int, xy) -> dict:
+        """Where contact ``i`` could land instead, if not at ``xy``: boxes on any surface
+        nearby that is within a step's height of the foot before."""
+        c, level = self.gait.contacts[i], self.gait.contacts[i - 1].z
+        ok, z = self.terrain.foothold(*xy, c.yaw)
+        if ok and abs(z - level) <= self.cfg.max_rise:
+            return {}
+        axes, centre = rot2(c.yaw).T, self.plan_xy[i]
+        key = (self.terrain.version, c.yaw, level, *centre)
+        if i not in self._regions or self._regions[i][0] != key:
+            self._regions[i] = key, self.terrain.safe_regions(
+                *centre, c.yaw, level, self.cfg.max_rise)
+        local = axes @ (np.asarray(xy) - centre)
+        boxes = np.array(self._regions[i][1]).reshape(-1, 2, 2)
+        away = np.linalg.norm(local - np.clip(local, boxes[:, :, 0], boxes[:, :, 1]), axis=1)
+        return {int(k): [(axis, axis @ centre + low, axis @ centre + high)
+                         for axis, (low, high) in zip(axes, boxes[k], strict=True)]
+                for k in np.argsort(away)[: self.cfg.mpc.ways]}
 
     def motor_command(self, result: WBCResult) -> MotorCommand:
         """Torques, plus light damping around the joint speeds the optimiser expects."""
@@ -433,11 +464,16 @@ class LocoManipController:
                             np.zeros(self.robot.nu), self.motor_damping)
 
     # ------------------------------------------------------------------ tasks
+    def _step_over(self, start, end, target) -> float:
+        """Height of what lies under the sole on its way. Something tall, like a table that the
+        foot brushes past, is no reason to kick up: the foot can only step over low things."""
+        level = max(target.z, self.gait.contacts[self.swing_index - 1].z)
+        return min(self.terrain.highest(start, end, target.yaw), level + self.cfg.max_lift)
+
     def _clearance_height(self, start, target) -> float:
         """Swing apex that clears every low obstacle near the remaining foot path."""
         if self.terrain is not None:
-            top = self.terrain.highest(start, target.xy, target.yaw)
-            return max(top, target.z) + self.cfg.swing_height
+            return max(self._step_over(start, target.xy, target), target.z) + self.cfg.swing_height
         height = target.z + self.cfg.swing_height
         path = target.xy - start
         for ob in self.mpc.obstacles:
@@ -454,13 +490,16 @@ class LocoManipController:
         self.swing.lift(self._clearance_height(self.swing.s[0, :2], target))
         goal, floor = target.xy, -np.inf
         if self.terrain is not None:
-            here, z = self.swing.s[0, :2].copy(), self.swing.z[0] - self.cfg.edge_clearance
+            here = self.swing.s[0, :2].copy()
+            z = self.swing.z[0] - self.cfg.edge_clearance
             if target.z > self.swing.start_z + 0.01 or z < self.swing.height - 0.05:
                 rising = self.swing.t < 0.5 * self.swing.duration
                 if rising:  # wait beside a riser until the sole is above it
                     goal = here + self.terrain.way_clear(here, goal, target.yaw, z) * (goal - here)
                 else:  # do not sink before the heel has passed an edge
-                    under = self.terrain.highest(here, here, target.yaw)
+                    # The foot trails its reference by a few centimetres, so look below both.
+                    foot = self.robot.sole(target.side)[0][:2]
+                    under = self._step_over(foot, here, target)
                     if under > target.z + 0.015:
                         floor = under + self.cfg.edge_clearance
         p, yaw, v, a = self.swing.advance(self.cfg.dt, goal, target.yaw, target.z, floor)
@@ -505,7 +544,12 @@ class LocoManipController:
 
         J = np.zeros((r.nu, r.nv))
         J[:, 6:] = np.eye(r.nu)
-        acc = 60.0 * (self.q_ref - r.d.qpos[7:]) - 12.0 * r.d.qvel[6:]
+        error = self.q_ref - r.d.qpos[7:]
+        for side in self.holding:
+            j = self.arm_joints[side]
+            self.hold_integral[j] = np.clip(
+                self.hold_integral[j] + cfg.hold_ki * cfg.dt * error[j], -200.0, 200.0)
+        acc = 60.0 * error - 12.0 * r.d.qvel[6:] + self.hold_integral
         tasks.append(Task(J, np.zeros(r.nu), acc, weight))
         return tasks
 

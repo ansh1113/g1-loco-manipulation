@@ -67,7 +67,7 @@ def choose_stance(planner: FootstepPlanner, start, target, cfg: ReachConfig, tri
         for side in hands:
             xy = target[:2] - rot2(yaw) @ [cfg.forward, SIGN[side] * cfg.lateral]
             feet = [xy + rot2(yaw) @ [0.0, k * 0.11] for k in (1, -1)]
-            if planner.body_free(*xy) and all(planner.foot_free(*f, yaw) for f in feet):
+            if planner.body_free(*xy, yaw) and all(planner.foot_free(*f, yaw) for f in feet):
                 travel = np.hypot(*(xy - start[:2])) + 0.3 * abs(wrap(yaw - start[2]))
                 options.append((travel, side, (xy[0], xy[1], float(yaw))))
     options.sort(key=lambda o: o[0])

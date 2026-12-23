@@ -50,8 +50,17 @@ class TerrainPlanner(FootstepPlanner):
         # The maps round to a cell and 7.5 degrees, so look closely when an edge is near.
         return maps[5][cell] < 0.015 or self.terrain.foothold(*p, yaw + self.yaw0)[0]
 
-    def body_free(self, bx, by) -> bool:
-        return self.terrain.clearance(*self._world(bx, by)) >= self.cfg.body_radius
+    def body_free(self, bx, by, yaw) -> bool:
+        return self._body_clear(*self._world(bx, by), yaw + self.yaw0, self.cfg.body_radius)
+
+    def _body_clear(self, x, y, yaw, radius) -> bool:
+        """The same for a pose in the world frame."""
+        if self.terrain.clearance(x, y) < radius:
+            return False
+        if self.load is None:
+            return True
+        top = self.terrain.top(*self._load_at(x, y, yaw), self.load.radius)
+        return top - self.terrain.top(x, y, 0.0) <= self.load.underside
 
     def _height(self, x, y, yaw) -> float:
         maps = self.terrain.sole_maps(yaw + self.yaw0)
@@ -103,13 +112,18 @@ class TerrainPlanner(FootstepPlanner):
         return plan
 
     def still_good(self, steps, slack: float = 0.03) -> bool:
-        """Do footholds planned on an older map still hold up, and is the body clear?"""
+        """Do footholds planned on an older map still hold up, and is the body clear?
+
+        The first step is the one the robot is already committed to. No new plan can change
+        it, so it only counts as the place the next one starts from.
+        """
         z = None
         for i, s in enumerate(steps):  # changing the next step or two is the most disruptive
             ok, height = self.terrain.foothold(s.x, s.y, s.yaw, slack=0.012 if i < 3 else 0.008)
             body = np.array(s.xy) - rot2(s.yaw) @ [0.0, (1 if s.side == "left" else -1)
                                                    * self.cfg.width / 2]
-            if not ok or self.terrain.clearance(*body) < self.cfg.body_radius - slack:
+            clear = self._body_clear(*body, s.yaw, self.cfg.body_radius - slack)
+            if i > 0 and not (ok and clear):
                 return False
             if z is not None and abs(height - z) > self.cfg.max_rise + 0.01:
                 return False

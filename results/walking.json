@@ -1,11 +1,11 @@
 {
  "completed": true,
- "distance_m": 1.965913769894156,
+ "distance_m": 1.9659158098777758,
  "duration_s": 6.359999999999522,
- "final_position_error_m": 0.008902739528161464,
- "com_tracking_rms_m": 0.010220956313722761,
- "peak_torque_fraction": 0.7952533619988513,
- "mechanical_cost_of_transport": 0.789573091106871,
- "real_time_factor": 1.9744928880342556,
+ "final_position_error_m": 0.008880304900571772,
+ "com_tracking_rms_m": 0.010255158165424367,
+ "peak_torque_fraction": 0.7948455077613099,
+ "mechanical_cost_of_transport": 0.7900349069394285,
+ "real_time_factor": 0.7902905308968668,
  "qp_failures": 0
 }

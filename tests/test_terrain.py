@@ -11,6 +11,7 @@ from g1loco.model import Block, Obstacle, Robot, Scene, build_model
 from g1loco.perception import DepthCamera, HeightMap
 from g1loco.planning.terrain import TerrainPlanner
 from g1loco.sim import Simulation
+from g1loco.walking.gait import Footstep
 
 STAIRS = [Block(0.9, 0.0, 0.2, 1.0, 0.06), Block(1.5, 0.0, 0.4, 1.0, 0.12),
           Block(2.1, 0.0, 0.2, 1.0, 0.06)]
@@ -71,3 +72,32 @@ def test_sees_an_obstacle_nobody_mentioned():
     mission = Mission([(1.9, 0.1, 1.0)], [Obstacle(0.9, 0.0, 0.12, 0.10)], vision=True)
     assert not mission.sim.ctrl.obstacles
     assert mission.run().completed
+
+
+def test_a_foot_is_carried_right_up_to_a_step_edge():
+    """Toes 1 cm over an edge: the ground must still press on the sole next to the edge."""
+    robot = Robot(build_model(Scene()))
+    q = robot.standing_qpos()
+    robot.update(q, np.zeros(robot.nv))
+    edge = robot.sole("left")[0][0] + robot.contact_points[:, 0].max() - 0.035 - 0.01
+    m = build_model(Scene(blocks=[Block(edge - 0.3, 0.0, 0.3, 0.5, 0.065)]))
+    d = mujoco.MjData(m)
+    d.qpos[:] = q
+    d.qpos[2] += 0.065 - 0.002  # pressed 2 mm into the block
+    mujoco.mj_forward(m, d)
+    foot = m.body("left_ankle_roll_link").id
+    touching = [c.pos[0] for c in d.contact if foot in m.geom_bodyid[c.geom]]
+    assert max(touching) == pytest.approx(edge, abs=0.003)
+
+
+@pytest.mark.parametrize("height", [0.08, 0.9])
+def test_the_foot_steps_over_low_things_only(height):
+    """Brushing past a table must not make the robot try to step over the table."""
+    block = Obstacle(0.35, 0.11, 0.08, height)
+    sim = Simulation(Scene(obstacles=[block]))
+    ctrl = sim.ctrl
+    ctrl.terrain = HeightMap.from_scene(sim.scene)
+    ctrl.swing_index = 1
+    foot, target = np.array([0.0, 0.11]), Footstep("left", 0.6, 0.11, 0.0)
+    apex = ctrl._clearance_height(foot, target)
+    assert 0.08 + 0.05 < apex < 0.20
