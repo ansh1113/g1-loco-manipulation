@@ -6,13 +6,14 @@ What the words in the results mean, and how to see any of it yourself.
 
 A **scene** is one randomly generated test setup: where the obstacles stand, how high the steps
 are, where the can is. A **seed** is the number that generates it, so seed 3003 is the same scene
-on every computer. The benchmarks use seeds 3000 to 3023 of each kind, which were
-never used for tuning or debugging. These are the first four:
+on every computer. The benchmarks use seeds 3000 to 3023, and 5000 to 5023 for ramps, loose stones
+and soft ground, which were never used for tuning or debugging. These are the first four:
 
-![Twelve benchmark scenes: missions, terrain and delivery](media/scenes.png)
+![Sixteen benchmark scenes: missions, terrain, grounds and delivery](media/scenes.png)
 
 Orange discs are low obstacles, which the robot may step over. Tall red cylinders are stands or
-pillars, which it has to walk around.
+pillars, which it has to walk around. The green patch is soft: feet sink into it, and the robot is
+not told.
 
 ## Robots
 
@@ -54,6 +55,7 @@ is, and where the can is, both with 5 mm noise.
 
 ```bash
 g1loco course --seed 3001 --realistic --dashboard slabs.mp4
+g1loco course --ground soft --seed 5002 --realistic --dashboard soft.mp4  # or ramp, stones
 g1loco deliver --seed 3003 --realistic --dashboard delivery.mp4
 ```
 

@@ -25,8 +25,10 @@ it makes from that. Below: the load on each foot and its balance, live.*
 ![Three imperfect robots cross a ramp, loose stones and a soft patch](docs/media/grounds.gif)
 
 The robot sees the shape of the ground with its camera, but it has to feel through its feet that
-the green patch gives way. It still falls on some soft patches; benchmark numbers will follow once
-that is fixed. [Full video](docs/media/grounds.mp4)
+the green patch gives way. It succeeded in 140 of 144 benchmark runs
+([results](#crossing-ramps-stones-and-soft-ground)). Full videos with the robot's own view:
+[ramp](docs/media/ramp.mp4), [loose stones](docs/media/stones.mp4),
+[soft ground](docs/media/soft.mp4), or [all three side by side](docs/media/grounds.mp4).
 
 **New here? [Scenes and robots](docs/SCENES.md)** shows the test scenes, the random robots and how
 to read these videos.
@@ -54,11 +56,13 @@ Why it works: the robot moves its next footstep and takes it sooner. Without tha
 ## Results
 
 Measured in MuJoCo with the full 29-joint model, on 24 scenes and 24 random robots (seeds 3000 to
-3023) that were never used for tuning or debugging. Raw numbers are in [`results/`](results).
+3023, and 5000 to 5023 for ramps, stones and soft ground) that were never used for tuning or
+debugging. Raw numbers are in [`results/`](results).
 
 | Everything together | Succeeded | Falls |
 |---|---:|---:|
 | Deliveries, stairs, slabs and cluttered missions | **192 / 192** | 0 |
+| Ramps, loose stones and soft ground | **140 / 144** | 4 |
 
 ### Deliveries
 
@@ -83,6 +87,20 @@ from its own depth camera.
 |---|---:|---:|
 | Ideal | **24 / 24** | 0 |
 | Random imperfect robots | **24 / 24** | 0 |
+
+### Crossing ramps, stones and soft ground
+
+Walk across, then touch a point behind it. Ramps go up and down at 5 to 12 degrees, 60 loose stones
+are 1 to 3 cm high, and feet sink 3 to 17 mm into the soft patches. The robot is not told that the
+ground is soft.
+
+| Ground | Ideal robot | Random imperfect robots |
+|---|---:|---:|
+| Ramps | **24 / 24** | **23 / 24** |
+| Loose stones | **24 / 24** | **24 / 24** |
+| Soft ground | **23 / 24** | **22 / 24** |
+
+All four failures are falls.
 
 ### Reach and walk
 
@@ -181,8 +199,7 @@ Add `--video out.mp4` to any command except `bench`, or `--dashboard out.mp4` to
 - **A hard shove among obstacles can still knock it over.** The shove benchmark is on open ground.
   With low obstacles close by, the best spot to catch itself on may be taken.
 - **No sand, mud or steep hills.** Ramps are tested up to 12 degrees, stones up to 3 cm high, and
-  soft ground up to 17 mm of sinking. Beyond that it starts to fall: it made 6 of 8 crossings where
-  feet sink 23 mm, and 4 of 8 at 31 mm.
+  soft ground up to 17 mm of sinking. On softer ground it falls more often.
 - **Simple objects.** It grasps upright cylinders on clear stands. Their position is given with
   5 mm noise, not recognised from camera images.
 

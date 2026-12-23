@@ -157,6 +157,44 @@ joints. The 14 finger motors have their own torque-limited controller, which set
 
 Step 5 mattered most: aiming the hand instead of the object made most objects topple.
 
+## Ramps, loose stones and soft ground: `softground.py`, `walking/softness.py`
+
+- **Slopes:** where the ground under the sole is not level, a plane is fitted to it. If the plane
+  is below 15 degrees and the ground follows it, it is a foothold, and the foot turns to the slope
+  while it swings. The friction limits of the whole-body controller turn with it.
+- **No foot on a crest:** a ridge under the middle of the sole looks like a small unevenness, but
+  the foot rocks on it. The map is noisy, so the test compares averages of the middle and the ends
+  of the sole. A dip in the middle is fine, because heel and toes carry.
+- **Short strides on steep ground:** the slope uses up grip, and so does catching the body at
+  every step, in proportion to the stride (from the pendulum equation). The sum is kept below
+  0.32, which leaves room for swaying sideways. Level ground allows the full stride, 12 degrees
+  about half of it. Before this rule, a robot with soles of friction 0.46 slid 7 cm downhill in one
+  step.
+- **Loose stones** move when they are stepped on. The map shows the larger ones, and the plan
+  prefers the smoother spots. The rest is absorbed by the balance controller.
+- **Feeling soft ground:** the camera cannot see softness. When a foot takes over the weight, the
+  controller compares how far it sinks against the other foot with the load that moves between
+  them, both from joint sensors only. Until the first such reading on a new surface it is careful.
+  It remembers measured softness until a step feels firm. Forgetting after two steps without a
+  clear reading made it walk as if on hard ground, and fall. A foot that tips over is only a hint
+  of soft ground, because a stretched leg can tip it too, so that impression fades quickly.
+- **Knowing its own height:** the state estimate takes a planted foot as fixed at the height of
+  the mapped ground. On soft ground the foot is really a centimetre lower, and with every step the
+  estimate climbed that much, up to 9 cm over one patch. The map then showed a step that was not
+  there. Now half of the measured sinking is subtracted (half, because one foot rises while the
+  other sinks), which leaves 1 to 5 cm.
+- **Balance on soft ground:** a sole on springs tilts when it is loaded off centre, and beyond the
+  middle third of its width one edge comes loose. So on soft ground the ankles may only use the
+  middle, and nearly all balancing has to come from the next step: the MPC holds less to the
+  planned footholds and also weighs the balance error at every moment instead of only at the end
+  of its horizon. Otherwise it keeps leaving the correction to a later step.
+
+The soft patch in the simulator is a bed of 32 damped springs under each sole that only push,
+with friction that sticks and slips. MuJoCo's own soft contacts let a standing foot creep about
+10 cm/s sideways, which real ground does not do. On springs a foot starts to rock unless something
+damps it, so there the ideal robot also gets the damping of the motor drives and the 6 ms smoothing
+of the foot forces that the imperfect robots always have.
+
 ## Changes to the simulated robot
 
 - **Solid soles.** The original model touches the ground with four points per foot and nothing in
@@ -173,5 +211,7 @@ Step 5 mattered most: aiming the hand instead of the object made most objects to
   artefacts such as motion blur or reflective floors are simplified or missing.
 - The object and its destination are localised by an ideal detector with 5 mm noise.
 - Objects are upright cylinders of 5 to 7 cm diameter and up to 0.6 kg, on clear stands.
-- The benchmark courses have flat treads. There are no ramps, loose stones or soft ground.
+- Ramps are straight, up to 12 degrees in the benchmark. Soft ground is elastic: feet leave no
+  prints, and nothing flows as in deep sand or mud. It gives 20 to 120 kN/m, which means a foot
+  sinks 3 to 17 mm under the weight of the robot.
 - The ideal-robot benchmarks (`push`, `walking`, `missions`) read the true simulated state.

@@ -149,18 +149,19 @@ def _crossing(kind, seed):
     m = Mission(targets, obstacles, ground=ground, vision=True, record=True,
                 reality=Reality.sample(seed))
     assert m.run().completed
-    return m.sim.scene, m.sim.log
+    return m.sim
 
 
 def grounds_video(ramp=45, stones=25, soft=35, fps=15):
-    """Three random imperfect robots on a ramp, on loose stones and on a soft patch."""
-    import multiprocessing as mp
+    """Three random imperfect robots on a ramp, on loose stones and on a soft patch: side by
+    side, and one full video each with what the robot sees."""
     import tempfile
     from pathlib import Path
 
     from PIL import Image, ImageDraw, ImageFont
 
     from g1loco.bench import random_ground
+    from g1loco.dashboard import render_dashboard
     from g1loco.render import Camera, encode, frames_from_log, render_images
 
     slope = np.degrees(random_ground(ramp, "ramp")[2]["ramps"][0].angle)
@@ -168,17 +169,17 @@ def grounds_video(ramp=45, stones=25, soft=35, fps=15):
     sink = 1e3 * 35 * 9.81 / stiffness
     titles = [f"Ramp, {slope:.0f} degrees", "60 loose stones",
               f"Soft ground, sinks {sink:.0f} mm"]
-    with mp.get_context("spawn").Pool(3) as pool:
-        runs = pool.starmap(_crossing, [("ramp", ramp), ("stones", stones), ("soft", soft)])
     font = ImageFont.truetype(matplotlib.get_data_path() + "/fonts/ttf/DejaVuSans-Bold.ttf", 17)
     size = (416, 400)
     with tempfile.TemporaryDirectory() as folder:
         folder, clips = Path(folder), []
-        for k, (scene, log) in enumerate(runs):
+        for k, (kind, seed) in enumerate((("ramp", ramp), ("stones", stones), ("soft", soft))):
+            sim, view = _crossing(kind, seed), dict(azimuth=125, elevation=-14)
+            render_dashboard(sim, OUT / f"{kind}.mp4", Camera(distance=3.0, **view))
             part = folder / str(k)
             part.mkdir()
-            render_images(scene, frames_from_log(log, fps=fps, speed=1.5), part,
-                          Camera(azimuth=125, elevation=-14, distance=2.7), size=size)
+            render_images(sim.scene, frames_from_log(sim.log, fps=fps, speed=1.5), part,
+                          Camera(distance=2.7, **view), size=size)
             clips.append(sorted(part.glob("*.png")))
         joined = folder / "joined"
         joined.mkdir()
@@ -241,7 +242,7 @@ def scenes_figure(seeds=(3000, 3001, 3002, 3003)):
         rows.append(Scene(obstacles=obstacles, blocks=blocks,
                           targets=[np.array(t) for t in targets]))
     for seed in seeds:
-        targets, obstacles, ground = random_ground(seed)
+        targets, obstacles, ground = random_ground(seed + 2000)
         rows.append(Scene(obstacles=obstacles, targets=targets, **ground))
     for seed in seeds:
         item, _, obstacles = random_delivery(seed)
@@ -255,7 +256,7 @@ def scenes_figure(seeds=(3000, 3001, 3002, 3003)):
         ax.imshow(_still(scene, (1.7, 0, 0.4), 5.0))
         ax.axis("off")
         row, column = divmod(k, len(seeds))
-        ax.set_title(f"Seed {seeds[column]}", fontsize=9, color=MUTED)
+        ax.set_title(f"Seed {seeds[column] + 2000 * (row == 2)}", fontsize=9, color=MUTED)
         if column == 0:
             ax.text(0, 1.15, names[row].capitalize(), transform=ax.transAxes, fontsize=11,
                     weight="bold").set_in_layout(False)
