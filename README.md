@@ -1,20 +1,46 @@
 # G1 loco-manipulation
 
-A simulated Unitree G1 humanoid plans its footsteps around obstacles, walks there with
-torque-controlled dynamic balance, catches itself when shoved, and touches targets with its
-palm. It is all classical, model-based control in one closed loop, benchmarked against
-Unitree's pretrained reinforcement-learning walking policy.
+A simulated Unitree G1 humanoid picks up objects, carries them around obstacles and sets them
+down. It climbs stairs it only sees through its own depth camera, catches itself when shoved,
+and does all of this on robots whose sensors, motors and masses are randomly wrong. It is
+classical, model-based control in one closed loop, benchmarked against Unitree's pretrained
+reinforcement-learning walking policy.
 
-![The G1 walking around obstacles and touching two targets](docs/media/mission.gif)
+![The G1 picks up a can, carries it past obstacles and sets it down upright](docs/media/delivery.gif)
 
-| Same shove: 12 N·s to the left | |
+| Stairs found by its own camera | Walking around obstacles, touching targets |
+|:---:|:---:|
+| ![Climbing stairs](docs/media/course.gif) | ![Touching two targets](docs/media/mission.gif) |
+
+| Same shove, fixed footsteps: falls | Same shove, adapts step position and timing: recovers |
 |:---:|:---:|
 | ![Falls](docs/media/push_mpc.gif) | ![Recovers](docs/media/push_full.gif) |
-| MPC with fixed footsteps: falls | MPC that also adapts step position and timing: recovers |
 
 ## Results
 
 Measured in MuJoCo with the full 29-joint model. Raw numbers are in [`results/`](results).
+
+### Pick up, carry, set down
+
+Random object (0.2 to 0.6 kg), stand heights and clutter, 24 new scenes per row:
+
+| Robot | Picked up | Delivered upright | Falls | Placement error (median) |
+|---|---:|---:|---:|---:|
+| Ideal | **24 / 24** | **23 / 24** | 1 | 9 mm |
+| Random imperfect robots | **24 / 24** | **23 / 24** | 1 | 14 mm |
+| Random imperfect robots, obstacles found by camera | **24 / 24** | **20 / 24** | 3 | 17 mm |
+
+"Imperfect" means noisy and delayed sensors, laggy motors, an estimated state, and wrong
+masses, balance point, motor strength and friction. The controller is not told which robot it
+got. The full list is in [`docs/DESIGN.md`](docs/DESIGN.md).
+
+### Stairs and uneven slabs
+
+Random imperfect robots completed **20 of 24** random courses, with stair risers of 3 to 8 cm
+or slabs up to 6 cm high, seen only by the depth camera. These courses were also used for
+tuning, so expect somewhat less on new ones.
+
+### Reach and walk, ideal robot
 
 | Random missions (2 targets, 6 obstacles each) | |
 |---|---|
@@ -62,13 +88,15 @@ follows a velocity command rather than footsteps.
 pip install -e ".[viz,dev]"
 g1loco mission                      # demo scene
 g1loco mission --seed 7             # random scene
+g1loco deliver --seed 1 --realistic  # pick up, carry, set down; --camera to find obstacles
+g1loco course --seed 4 --realistic   # stairs, seen by the camera only
 g1loco push --impulse 12 --direction 90 --mode full
 g1loco push --impulse 12 --direction 90 --mode mpc
-g1loco bench                        # every number above, about 20 min on 4 cores
+g1loco bench delivery               # one benchmark; without a name, all of them
 pytest -n auto
 ```
 
-Add `--video out.mp4` to `mission`, `walk` or `push`. On a machine without a display, set
+Add `--video out.mp4` to any command except `bench`. On a machine without a display, set
 `MUJOCO_GL=egl`.
 
 ## How it works
@@ -82,16 +110,21 @@ Add `--video out.mp4` to `mission`, `walk` or `push`. On a machine without a dis
 | Balance, 100 Hz | MPC over ZMP and footholds, plus step-timing adaptation | [`walking/mpc.py`](src/g1loco/walking/mpc.py), [`timing.py`](src/g1loco/walking/timing.py) |
 | Whole body, 500 Hz | Inverse-dynamics QP: friction, torque limits, 29 joint torques | [`control/wbc.py`](src/g1loco/control/wbc.py) |
 | Reaching | Stance selection, minimum-jerk palm path, integral correction | [`mission.py`](src/g1loco/mission.py) |
+| Stairs and slabs | Depth camera, height map, A* on flat patches, replanning in mid-stride | [`perception.py`](src/g1loco/perception.py), [`planning/terrain.py`](src/g1loco/planning/terrain.py) |
+| Grasping | Three-finger Dex3 hands, grip check, object kept upright by sight | [`hands.py`](src/g1loco/hands.py), [`delivery.py`](src/g1loco/delivery.py) |
+| Imperfect robots | Randomised hardware, state estimation, delay compensation | [`realism.py`](src/g1loco/realism.py), [`estimator.py`](src/g1loco/estimator.py) |
 | RL baseline | Unitree's LSTM policy, reimplemented in NumPy | [`rl.py`](src/g1loco/rl.py) |
 
 [`docs/DESIGN.md`](docs/DESIGN.md) explains the choices.
 
 ## Limits
 
-- Simulation only. The controller reads the true state, with no sensor noise, delay or motor
-  dynamics, so it is not ready for a real robot.
-- Flat ground and known obstacles.
-- "Manipulation" here means touching a point with the palm. There is no grasping.
+- **Not tested on hardware.** Noise, delays, motor lag and model errors are simulated, but motor
+  heat, flexing parts, real camera artefacts and safety systems are not.
+- **Terrain is the weakest part.** Some imperfect robots still fall on stairs or slabs. Ramps,
+  loose stones and soft ground are not covered.
+- **Simple objects.** It grasps upright cylinders on clear stands. Their position is given with
+  5 mm noise, not recognised from camera images.
 
 ## Origins and credits
 
