@@ -14,6 +14,7 @@ import numpy as np
 
 from .controller import ControllerConfig, LocoManipController
 from .estimator import StateEstimator
+from .geometry import yaw_of
 from .hands import HandController
 from .model import SIDES, Robot, Scene, build_model
 from .perception import DepthCamera, HeightMap
@@ -76,6 +77,8 @@ class Simulation:
         }
         self.record = record
         self.log: dict[str, list] = {}
+        self.views: list[dict] = []  # what the robot saw and believed, one entry per image
+        self.events: list[tuple[float, str]] = []
         self.fallen = False
 
     def _index(self) -> None:
@@ -144,6 +147,7 @@ class Simulation:
             return False
         d = self.d
         state = self.observe()
+        self._forces = state[2]
         if self.camera is not None and self.ctrl.tick % self._image_ticks == 0:
             self._look()
         res = self.ctrl.step(*state)
@@ -178,6 +182,18 @@ class Simulation:
         torso = self.robot.torso
         self.map.insert(*self.camera.points(ranges, d.xpos[torso], d.xmat[torso].reshape(3, 3)))
         self.ctrl.refresh_terrain()
+        if self.record:
+            i, j = self.map.cell(*d.xpos[torso][:2])
+            window = np.s_[max(i - 40, 0) : i + 100, max(j - 56, 0) : j + 57]
+            self.views.append({
+                "t": self.d.time, "depth": (ranges * self.camera.depth_scale).astype(np.float32),
+                "height": np.where(self.map.count > 0, self.map.height, np.nan)[window]
+                .astype(np.float32),
+                "corner": (window[0].start, window[1].start),
+                "drift": float(np.linalg.norm(d.xpos[torso] - self.d.xpos[self.torso]))})
+
+    def note(self, text: str) -> None:
+        self.events.append((self.time, text))
 
     def _floor(self) -> float:
         """Height of the lower foot, so that climbing does not look like standing up."""
@@ -202,6 +218,10 @@ class Simulation:
             if c.tick % 10 == 1 or "footholds" not in self.log:
                 self._footholds = c.upcoming_footholds()
             entry["footholds"] = self._footholds
+            entry["feet"] = [(*self.robot.sole(s)[0], yaw_of(self.robot.sole(s)[1]))
+                             for s in SIDES]
+            entry["stance"] = tuple(s in c.stance for s in SIDES)
+            entry["forces"] = [self._forces[s] for s in SIDES]
         entry["push"] = self.d.xfrc_applied[self.torso, :2].copy()
         for k, v in entry.items():
             self.log.setdefault(k, []).append(v)

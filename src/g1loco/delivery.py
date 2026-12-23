@@ -95,17 +95,21 @@ class Delivery(Mission):
         out = DeliveryResult()
         say = print if verbose else (lambda *_: None)
         ok = self.sim.run(0.5)
+        self.sim.note("Walking to the object")
         if ok:
             ok, out.side = self._go(self.item_pose[0])
             say(f"[{self.sim.time:5.1f}s] at the object, {out.side} hand")
         if ok:
+            self.sim.note(f"Picking it up with the {out.side} hand")
             ok = self._pick(out.side)
             out.grasped = bool(ok and self._holding(out.side))
             say(f"[{self.sim.time:5.1f}s] {'picked it up' if out.grasped else 'missed it'}")
         if out.grasped:
+            self.sim.note("Carrying it to the other stand")
             ok, _ = self._go(self.destination, hands=(out.side,))
             say(f"[{self.sim.time:5.1f}s] at the destination")
             if ok and self._holding(out.side):
+                self.sim.note("Turning it upright and setting it down")
                 ok = self._place(out.side) and self.sim.run(1.0)
                 where, axis = self.item_pose
                 out.error = float(np.linalg.norm(where[:2] - self.destination[:2]))

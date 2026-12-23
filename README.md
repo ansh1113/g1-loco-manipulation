@@ -6,11 +6,16 @@ and does all of this on robots whose sensors, motors and masses are randomly wro
 classical, model-based control in one closed loop, benchmarked against Unitree's pretrained
 reinforcement-learning walking policy.
 
-![The G1 picks up a can, carries it past obstacles and sets it down upright](docs/media/delivery.gif)
+![The G1 delivers a can, shown with its depth camera, height map, foot loads and balance](docs/media/delivery.gif)
 
-| Stairs found by its own camera | Walking around obstacles, touching targets |
-|:---:|:---:|
-| ![Climbing stairs](docs/media/course.gif) | ![Touching two targets](docs/media/mission.gif) |
+*Left: the simulation. Right: what the robot sees through its depth camera, and the map and steps
+it makes from that. Below: the load on each foot and its balance, live.*
+[Full video](docs/media/delivery.mp4)
+
+![The G1 climbs stairs that it only knows from its depth camera](docs/media/course.gif)
+
+**New here? [Scenes and robots](docs/SCENES.md)** shows the test scenes, the random robots and how
+to read these videos.
 
 | Same shove, fixed footsteps: falls | Same shove, adapts step position and timing: recovers |
 |:---:|:---:|
@@ -82,6 +87,10 @@ ablations could improve with their own tuning. The random missions use seeds 200
 were never used for tuning or debugging. The RL policy drives only the 12 leg joints and
 follows a velocity command rather than footsteps.
 
+![Missions, terrain and delivery scenes](docs/media/scenes.png)
+
+*The first four benchmark scenes of each kind.*
+
 ## Run it
 
 ```bash
@@ -96,7 +105,8 @@ g1loco bench delivery               # one benchmark; without a name, all of them
 pytest -n auto
 ```
 
-Add `--video out.mp4` to any command except `bench`. On a machine without a display, set
+Add `--video out.mp4` to any command except `bench`, or `--dashboard out.mp4` to `course` and
+`deliver` for the view with camera, map and live data. On a machine without a display, set
 `MUJOCO_GL=egl`.
 
 ## How it works

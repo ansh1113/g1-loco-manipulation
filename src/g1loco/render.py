@@ -91,29 +91,42 @@ def frames_from_log(log: dict, fps: int = 30, speed: float = 1.0, start: float =
     return [{**{k: log[k][i] for k in keys}, "look": tuple(look[i])} for i in idx]
 
 
-def render_video(scene: Scene, frames: list[dict], output, camera: Camera | None = None,
-                 size=(960, 540), fps: int = 30, workers: int | None = None) -> Path:
-    """Render frames to an .mp4 or .gif."""
+def render_images(scene: Scene, frames: list[dict], folder, camera: Camera | None = None,
+                  size=(960, 540), workers: int | None = None) -> None:
+    """Render frames to ``folder/00000.png`` and so on."""
+    os.environ.setdefault("MUJOCO_GL", "egl" if os.name == "posix" else "glfw")
+    workers = workers or min(os.cpu_count() or 1, 8)
+    numbered = list(enumerate(frames))
+    jobs = [(scene, numbered[k::workers], camera or Camera(), size, str(folder))
+            for k in range(workers)]
+    with mp.get_context("spawn").Pool(workers) as pool:
+        pool.map(_worker, jobs)
+
+
+def encode(folder, output, fps: int = 30) -> Path:
+    """Join numbered images to an .mp4 or .gif."""
     import subprocess
-    import tempfile
 
     import imageio_ffmpeg
 
-    os.environ.setdefault("MUJOCO_GL", "egl" if os.name == "posix" else "glfw")
-    camera, output = camera or Camera(), Path(output)
+    output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    workers = workers or min(os.cpu_count() or 1, 8)
-    with tempfile.TemporaryDirectory() as tmp:
-        numbered = list(enumerate(frames))
-        jobs = [(scene, numbered[k::workers], camera, size, tmp) for k in range(workers)]
-        with mp.get_context("spawn").Pool(workers) as pool:
-            pool.map(_worker, jobs)
-        ffmpeg = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error",
-                  "-framerate", str(fps), "-i", f"{tmp}/%05d.png"]
-        if output.suffix == ".gif":
-            ffmpeg += ["-vf", "split[a][b];[a]palettegen=max_colors=128[p];"
-                       "[b][p]paletteuse=dither=bayer:bayer_scale=4"]
-        else:
-            ffmpeg += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "23"]
-        subprocess.run([*ffmpeg, str(output)], check=True)
+    ffmpeg = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error",
+              "-framerate", str(fps), "-i", f"{folder}/%05d.png"]
+    if output.suffix == ".gif":
+        ffmpeg += ["-vf", "split[a][b];[a]palettegen=max_colors=128[p];"
+                   "[b][p]paletteuse=dither=bayer:bayer_scale=4"]
+    else:
+        ffmpeg += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "23"]
+    subprocess.run([*ffmpeg, str(output)], check=True)
     return output
+
+
+def render_video(scene: Scene, frames: list[dict], output, camera: Camera | None = None,
+                 size=(960, 540), fps: int = 30, workers: int | None = None) -> Path:
+    """Render frames to an .mp4 or .gif."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        render_images(scene, frames, tmp, camera, size, workers)
+        return encode(tmp, output, fps)

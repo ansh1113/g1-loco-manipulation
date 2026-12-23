@@ -59,6 +59,9 @@ class ControllerConfig:
     w_hand_level: float = 5.0  # orientation of a hand that holds something
     w_arm_reaching: float = 0.02  # posture weight of an arm that has a hand task
     hand_ki: float = 400.0
+    accept_offset: float = 0.08  # m off plan that is never worth extra steps
+    accept_stopping: float = 0.20  # the same when the last step is next: it is braking already
+    max_extra_steps: int = 12  # added to one plan while returning to it after a stumble
     learn_time: float = 0.0  # s, time constant for learning a balance offset (0 = off)
     spin_gain: float = 1.0  # share of the angular momentum the step planner accounts for
     spin_deadband: float = 0.7  # normal walking stays below this (N m s)
@@ -71,6 +74,7 @@ class ControllerConfig:
         return ControllerConfig(
             timing=timing,
             wait_for_contact=0.08, contact_force=50.0, contact_doubt=8000.0, learn_time=1.0,
+            mpc=MPCConfig(zmp_inset=0.012),  # tipping inwards is easy to catch, outwards is not
             wbc=WBCConfig(sole_use=(0.9, 0.85)))
 
 
@@ -127,7 +131,8 @@ class LocoManipController:
         self.mpc.cfg.adjust_steps = self.adapts_steps
         self.t, self.tick = 0.0, 0
         self.zmp_cmd = r.com[:2].copy()
-        self.balance_offset = np.zeros(2)
+        self.offsets = {s: np.zeros(2) for s in SIDES}  # learned while standing on that foot
+        self.stance = SIDES
         self.expected_vel = None
         self.follow([])
 
@@ -142,6 +147,7 @@ class LocoManipController:
         self.gait = Gait(feet, steps, self.cfg.timing, self.t)
         self.world_plan = [c.xy.copy() for c in self.gait.contacts]
         self.plan_xy = [p.copy() for p in self.world_plan]
+        self.extra_steps = 0
         self.swing = self.swing_index = None
         self._plan_reference()
 
@@ -150,6 +156,7 @@ class LocoManipController:
         g, k = self.gait, self.committed
         g.truncate(k)
         g.extend([replace(s) for s in steps])
+        self.extra_steps = 0
         new = [np.array([s.x, s.y]) for s in steps]
         self.world_plan = self.world_plan[: k + 1] + [p.copy() for p in new]
         self.plan_xy = self.plan_xy[: k + 1] + new
@@ -216,6 +223,15 @@ class LocoManipController:
         missing = needed - (len(g.contacts) - 1 - i)
         if i == len(g.contacts) - 1 and self._can_stop():
             return  # stable where it is: do not kick off another step while stopping
+        stopping = i == len(g.contacts) - 2
+        if size < (self.cfg.accept_stopping if stopping else self.cfg.accept_offset):
+            missing = 0
+        if missing > 0 and self.extra_steps + missing > self.cfg.max_extra_steps:
+            # Something keeps pushing it off this plan. Stop here and let the caller replan.
+            for j in range(i + 1, len(g.contacts)):
+                self.world_plan[j] = self.world_plan[j] + offset
+            missing = 0
+        self.extra_steps += max(missing, 0)
         if missing > 0:
             extra = []
             for _ in range(missing):
@@ -355,8 +371,13 @@ class LocoManipController:
             return
         surprise = (vel - self.expected_vel) / (self.cfg.dt * self.mpc.omega**2)
         rate = self.cfg.dt / self.cfg.learn_time
-        self.balance_offset += rate * (np.clip(surprise, -1.0, 1.0) - self.balance_offset)
-        self.balance_offset = np.clip(self.balance_offset, -0.03, 0.03)
+        for s in self.stance:  # each leg has its own weak motors and sensor offsets
+            change = rate * (np.clip(surprise, -1.0, 1.0) - self.offsets[s])
+            self.offsets[s] = np.clip(self.offsets[s] + change, -0.03, 0.03)
+
+    @property
+    def balance_offset(self) -> np.ndarray:
+        return np.mean([self.offsets[s] for s in self.stance], axis=0)
 
     def _spin_velocity(self) -> np.ndarray:
         """Extra CoM velocity equivalent to the body's angular momentum.

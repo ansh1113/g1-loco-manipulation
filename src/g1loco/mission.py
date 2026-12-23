@@ -112,6 +112,7 @@ class Mission:
                 break
             side, pose, plan = choice
             result.plans.append(plan)
+            sim.note(f"Walking to target {k + 1}")
             say(f"[{sim.time:5.1f}s] target {k + 1}: {len(plan.steps)} footsteps, {side} hand")
             if self.vision:
                 ok, side = self._explore(choice, target)
@@ -147,8 +148,15 @@ class Mission:
             error = max(np.linalg.norm(sim.robot.sole(s.side)[0][:2] - s.xy) for s in last)
             if error < tolerance:
                 break
-            if not sim.walk(last, settle=0.3):
+            again = last
+            if error > 0.12:  # too far to shuffle: plan the way back
+                feet = np.mean([s.xy for s in last], axis=0)
+                self._look()
+                retry = self.planner.plan(body_pose(sim), (*feet, last[-1].yaw))
+                again = retry.steps if retry.found and retry.steps else last
+            if not sim.walk(again, settle=0.3):
                 return False
+            last = again[-2:]
         return True
 
     def _explore(self, choice, target, corrections: int = 2, hands=SIDES,
@@ -179,6 +187,7 @@ class Mission:
                     else:
                         ctrl.replan(plan.steps)
                     self.replans += 1
+                    sim.note("The map changed: new footstep plan")
                 else:
                     checked += 4  # keep going, and look again in half a second
             if not sim.run(0.3):

@@ -1,6 +1,7 @@
 """Regenerate the README figures and videos from results/ and fresh simulations.
 
-    MUJOCO_GL=egl python scripts/make_media.py [push walk mission shove course delivery]
+    MUJOCO_GL=egl python scripts/make_media.py [push walk mission shove course delivery
+                                                 scenes robots]
 """
 
 import json
@@ -108,12 +109,21 @@ def shove_video(impulse=12.0, direction=90.0, when=2.44):
         render_video(sim.scene, frames, OUT / f"push_{mode}.gif", cam, size=(420, 336), fps=15)
 
 
-def _videos(name, sim, camera, speed=2.0):
-    from g1loco.render import frames_from_log, render_video
+def _dashboard(name, sim, camera, clip):
+    """Full video as .mp4, and seconds ``clip`` of it as a small .gif for the README."""
+    import subprocess
 
-    render_video(sim.scene, frames_from_log(sim.log), OUT / f"{name}.mp4", camera)
-    render_video(sim.scene, frames_from_log(sim.log, fps=12, speed=speed), OUT / f"{name}.gif",
-                 camera, size=(480, 336), fps=12)
+    import imageio_ffmpeg
+
+    from g1loco.dashboard import render_dashboard
+
+    full = render_dashboard(sim, OUT / f"{name}.mp4", camera)
+    subprocess.run([
+        imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-ss", str(clip[0]), "-to",
+        str(clip[1]), "-i", str(full), "-vf",
+        "setpts=PTS/1.5,fps=8,scale=960:-1:flags=lanczos,split[a][b];"
+        "[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=none",
+        str(OUT / f"{name}.gif")], check=True)
 
 
 def course_video(seed=4):
@@ -127,7 +137,7 @@ def course_video(seed=4):
     m = Mission(targets, obstacles, blocks=blocks, vision=True, record=True,
                 reality=Reality.sample(seed))
     assert m.run(verbose=True).completed
-    _videos("course", m.sim, Camera(azimuth=125, elevation=-14, distance=3.0))
+    _dashboard("course", m.sim, Camera(azimuth=125, elevation=-14, distance=3.0), (1, 17))
 
 
 def delivery_video(seed=1):
@@ -136,14 +146,108 @@ def delivery_video(seed=1):
     from g1loco.realism import Reality
     from g1loco.render import Camera
 
-    m = Delivery(*random_delivery(seed), record=True, reality=Reality.sample(seed))
+    m = Delivery(*random_delivery(seed), record=True, vision=True, reality=Reality.sample(seed))
     assert m.run(verbose=True).delivered
-    _videos("delivery", m.sim, Camera(azimuth=140, elevation=-18, distance=2.4))
+    _dashboard("delivery", m.sim, Camera(azimuth=140, elevation=-18, distance=2.4), (3, 30))
+
+
+def _still(scene, look, distance, size=(480, 330)):
+    import mujoco
+
+    from g1loco.model import Robot, build_model
+
+    m = build_model(scene)
+    d = mujoco.MjData(m)
+    robot = Robot(build_model(scene, controlled=True))
+    joints = [m.joint(n).qposadr[0] for n in robot.joint_names]
+    d.qpos[np.r_[0:7, joints]] = robot.standing_qpos()
+    mujoco.mj_forward(m, d)
+    cam = mujoco.MjvCamera()
+    cam.lookat[:], cam.distance, cam.azimuth, cam.elevation = look, distance, 125, -28
+    with mujoco.Renderer(m, size[1], size[0]) as r:
+        r.update_scene(d, cam)
+        return r.render()
+
+
+def scenes_figure(seeds=(200, 201, 202, 203)):
+    """The first benchmark scenes of each kind."""
+    from g1loco.bench import random_course, random_delivery, random_mission
+    from g1loco.model import Scene
+
+    rows = []
+    for seed in seeds:
+        targets, obstacles = random_mission(seed)
+        rows.append(Scene(obstacles=obstacles, targets=[np.array(t) for t in targets]))
+    for seed in seeds:
+        targets, obstacles, blocks = random_course(seed)
+        rows.append(Scene(obstacles=obstacles, blocks=blocks,
+                          targets=[np.array(t) for t in targets]))
+    for seed in seeds:
+        item, _, obstacles = random_delivery(seed)
+        rows.append(Scene(obstacles=obstacles, items=[item], hands=True))
+    names = ("missions: touch the green points", "terrain: stairs or slabs",
+             "delivery: bring the blue can to the other tall stand")
+    fig, axes = plt.subplots(3, len(seeds), figsize=(12, 7.6), layout="constrained")
+    fig.get_layout_engine().set(h_pad=0.10, rect=(0, 0, 1, 0.97))
+    for k, (ax, scene) in enumerate(zip(axes.flat, rows, strict=True)):
+        ax.imshow(_still(scene, (1.7, 0, 0.4), 5.0))
+        ax.axis("off")
+        row, column = divmod(k, len(seeds))
+        ax.set_title(f"Seed {seeds[column]}", fontsize=9, color=MUTED)
+        if column == 0:
+            ax.text(0, 1.15, names[row].capitalize(), transform=ax.transAxes, fontsize=11,
+                    weight="bold").set_in_layout(False)
+    fig.savefig(OUT / "scenes.png")
+
+
+def robots_figure(seeds=range(200, 224)):
+    """How the 24 benchmark robots differ from the one the controller believes in."""
+    import mujoco
+
+    from g1loco.model import build_model
+    from g1loco.realism import Hardware, Reality
+
+    nominal = build_model()
+    rows = {k: [] for k in ("Total mass error (kg)", "Sole friction coefficient",
+                            "Sensor + command delay (ms)", "Motor lag (ms)",
+                            "Balance point error (mm)", "Largest motor strength error (%)")}
+    d = mujoco.MjData(nominal)
+    d.qpos[2] = 1.0
+    mujoco.mj_forward(nominal, d)
+    com = d.subtree_com[1].copy()
+    for seed in seeds:
+        r, m = Reality.sample(seed), build_model()
+        r.perturb(m)
+        d = mujoco.MjData(m)
+        d.qpos[2] = 1.0
+        mujoco.mj_forward(m, d)
+        n = m.nu
+        strength = Hardware(m, r, np.arange(7, 7 + n), np.arange(6, 6 + n),
+                            np.arange(n)).strength
+        soles = m.geom_priority > 0
+        for key, value in zip(rows, (
+                m.body_mass.sum() - nominal.body_mass.sum(), m.geom_friction[soles, 0][0],
+                2 * (r.sensor_delay + r.command_delay), 1000 * r.motor_lag,
+                1000 * np.linalg.norm(d.subtree_com[1][:2] - com[:2]),
+                100 * np.abs(strength - 1).max()), strict=True):
+            rows[key].append(value)
+    ideal = (0, 0.6, 0, 0, 0, 0)
+    fig, axes = plt.subplots(2, 3, figsize=(10, 4.2), layout="constrained")
+    for ax, (key, values), zero in zip(axes.flat, rows.items(), ideal, strict=True):
+        ax.bar(range(len(values)), np.array(values) - zero, bottom=zero, color=BLUE, width=0.7)
+        ax.axhline(zero, color=INK, lw=1)
+        ax.set_title(key, fontsize=10)
+        ax.set(xticks=[0, 23], xticklabels=["robot 200", "robot 223"])
+        ax.grid(axis="x", visible=False)
+    fig.suptitle("The 24 random robots of the benchmarks. Black line: what the controller "
+                 "assumes", fontsize=11, x=0.01, ha="left")
+    fig.savefig(OUT / "robots.png")
 
 
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     jobs = {"push": push_figure, "walk": walk_figure, "mission": mission_video,
-            "shove": shove_video, "course": course_video, "delivery": delivery_video}
+            "shove": shove_video, "course": course_video, "delivery": delivery_video,
+            "scenes": scenes_figure, "robots": robots_figure}
     for name in sys.argv[1:] or jobs:
         jobs[name]()

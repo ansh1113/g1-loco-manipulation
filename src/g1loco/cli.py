@@ -17,6 +17,10 @@ def _demo_mission():
 
 
 def _finish(sim, args):
+    if getattr(args, "dashboard", None):
+        from .dashboard import render_dashboard
+
+        print("rendering", render_dashboard(sim, args.dashboard))
     if args.video:
         from .render import frames_from_log, render_video
 
@@ -61,7 +65,8 @@ def course(args):
     from .realism import Reality
 
     targets, obstacles, blocks = random_course(args.seed)
-    m = Mission(targets, obstacles, blocks=blocks, vision=True, record=bool(args.video),
+    m = Mission(targets, obstacles, blocks=blocks, vision=True,
+                record=bool(args.video or args.dashboard),
                 reality=Reality.sample(args.seed) if args.realistic else None)
     result = m.run(verbose=True)
     print("course completed" if result.completed else "course failed")
@@ -74,7 +79,8 @@ def deliver(args):
     from .realism import Reality
 
     item, destination, obstacles = random_delivery(args.seed)
-    m = Delivery(item, destination, obstacles, vision=args.camera, record=bool(args.video),
+    m = Delivery(item, destination, obstacles, vision=bool(args.camera or args.dashboard),
+                 record=bool(args.video or args.dashboard),
                  reality=Reality.sample(args.seed) if args.realistic else None)
     print("delivered" if m.run(verbose=True).delivered else "not delivered")
     _finish(m.sim, args)
@@ -118,11 +124,13 @@ def main(argv=None):
     c.add_argument("--seed", type=int, default=0, help="even: stairs, odd: slabs")
     c.add_argument("--realistic", action="store_true", help="a random imperfect robot")
     c.add_argument("--video")
+    c.add_argument("--dashboard", help="write a video with camera image, map and live data")
     c = command(deliver, "pick up an object, carry it and set it down elsewhere")
     c.add_argument("--seed", type=int, default=0)
     c.add_argument("--realistic", action="store_true", help="a random imperfect robot")
     c.add_argument("--camera", action="store_true", help="find obstacles with the camera")
     c.add_argument("--video")
+    c.add_argument("--dashboard", help="write a video with camera image, map and live data")
     c = command(bench, "run the benchmarks behind the README")
     c.add_argument("suite", nargs="*", 
                    help="walking, push, missions, realism, terrain, delivery (default: all)")
