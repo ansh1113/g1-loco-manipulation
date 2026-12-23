@@ -49,6 +49,7 @@ class PlannerConfig:
     cost_step: float = 0.05
     cost_length: float = 1.0
     cost_turn: float = 0.15
+    cost_change: float = 4.0  # per metre between the first steps of the old and the new plan
     foot_margin: float = 0.04
     body_radius: float = 0.32  # shoulders and swinging arms
     swing_clearance: float = 0.05  # obstacles lower than this could be stepped over
@@ -152,10 +153,9 @@ class FootstepPlanner:
             )
         return self._free_cache[key]
 
-    def swing_free(self, start, end, obstacles=None) -> bool:
+    def swing_free(self, start, end) -> bool:
         """Sweep the swing foot (x, y, yaw) against obstacles taller than the clearance."""
-        obstacles = self.obstacles if obstacles is None else obstacles
-        tall = [o for o in obstacles if o.height > self.cfg.swing_clearance]
+        tall = [o for o in self.obstacles if o.height > self.cfg.swing_clearance]
         for ob in tall:
             mx, my = (start[0] + end[0]) / 2, (start[1] + end[1]) / 2
             if math.hypot(ob.x - mx, ob.y - my) > ob.radius + 0.6:
@@ -172,39 +172,49 @@ class FootstepPlanner:
         a, w = h * self.dtheta, SIGN[side] * self.cfg.width
         return x + w * math.sin(a), y - w * math.cos(a), a
 
-    def _edge_free(self, node, nxt, pose) -> bool:
+    def _edge_cost(self, node, nxt, pose) -> float:
+        """Cost of the terrain under an edge, infinite if it is blocked."""
         if not self.obstacles:
-            return True
+            return 0.0
         x, y = node[0] * self.cfg.cell, node[1] * self.cfg.cell
-        return self.swing_free(self._beside(x, y, node[2], node[3]), pose) and self.swing_free(
+        free = self.swing_free(self._beside(x, y, node[2], node[3]), pose) and self.swing_free(
             (x, y, node[2] * self.dtheta), self._beside(pose[0], pose[1], nxt[2], nxt[3])
         )
+        return 0.0 if free else math.inf
 
     # ------------------------------------------------------------------- search
-    def plan(self, start, goal, first_swing: str = "left", epsilon: float | None = None) -> Plan:
-        """``start`` and ``goal`` are body poses (x, y, yaw). Feet end square at the goal."""
+    def plan(self, start, goal, first_swing: str = "left", epsilon: float | None = None,
+             near=None) -> Plan:
+        """``start`` and ``goal`` are body poses (x, y, yaw). Feet end square at the goal.
+
+        ``near`` is where the first step would have gone under the plan being replaced: a
+        walking robot has momentum, so the new plan should not start in another direction.
+        """
         cfg = self.cfg
         goal = (float(goal[0]), float(goal[1]), float(wrap(goal[2] if len(goal) > 2 else 0.0)))
         # Plan in the start frame so the initial stance lies exactly on the lattice.
         origin, yaw0 = np.array(start[:2], dtype=float), float(start[2])
-        local = FootstepPlanner.__new__(FootstepPlanner)
+        local = object.__new__(type(self))
         local.__dict__.update(self.__dict__)
         inv = rot2(-yaw0)
         local.obstacles = [
             Obstacle(*(inv @ ([o.x, o.y] - origin)), o.radius, o.height) for o in self.obstacles
         ]
         g = (*(inv @ (np.array(goal[:2]) - origin)), wrap(goal[2] - yaw0))
+        local.near = None if near is None else inv @ (np.asarray(near) - origin)
         epsilon = self.cfg.epsilon if epsilon is None else epsilon
         n = 0
         for extra in (0.0, 0.02, 0.04, 0.06):
             local.cfg = replace(cfg, foot_margin=cfg.foot_margin + extra)
+            local.origin, local.yaw0 = origin, yaw0
             local._free_cache = {}
             path, cost, k = local._search(g, first_swing, epsilon)
             n += k
             if path is None:
                 return Plan([], np.inf, n, found=False)
             path += local._square_up(path, g)
-            if all(self.swing_free(a, b, local.obstacles)
+            local.cfg = cfg
+            if all(local.swing_free(a, b)
                    for a, b in zip(path, path[2:], strict=False)):
                 break
         else:
@@ -250,7 +260,11 @@ class FootstepPlanner:
                 if cost >= best.get(nxt, np.inf) - 1e-12 or not self._pose_free(*nxt):
                     continue
                 pose = (nxt[0] * cfg.cell, nxt[1] * cfg.cell, nxt[2] * self.dtheta)
-                if not self._edge_free(node, nxt, pose):
+                cost += self._edge_cost(node, nxt, pose)
+                if self.near is not None and node == node0:
+                    cost += cfg.cost_change * math.hypot(
+                        pose[0] - self.near[0], pose[1] - self.near[1])
+                if cost >= best.get(nxt, np.inf) - 1e-12:
                     continue
                 best[nxt], parent[nxt] = cost, node
                 f = cost

@@ -44,6 +44,7 @@ class WBCConfig:
     qdd_reg: float = 1e-4
     force_reg: float = 1e-5
     limit_horizon: float = 0.05
+    sole_use: tuple = (1.0, 1.0)  # share of the sole length and width that carries load
 
 
 @dataclass
@@ -63,6 +64,11 @@ class WholeBodyController:
         self.failures = 0
         mu = self.cfg.friction / np.sqrt(2.0)  # inner pyramid of the friction cone
         self._pyramid = np.array([[1, 0, -mu], [-1, 0, -mu], [0, 1, -mu], [0, -1, -mu]])
+
+    def _contacts(self) -> np.ndarray:
+        points = self.robot.contact_points
+        centre = points.mean(0)
+        return centre + (points - centre) * [*self.cfg.sole_use, 1.0]
 
     def solve(self, stance: list[str], tasks: list[Task]) -> WBCResult:
         r, cfg = self.robot, self.cfg
@@ -85,7 +91,7 @@ class WholeBodyController:
             p, R, J, v, bias = r.frame(r.foot[side])
             J_eq[6 * k : 6 * k + 6] = J
             b_eq[6 * k : 6 * k + 6] = -bias - cfg.contact_damping * v
-            for i, local in enumerate(r.contact_points):
+            for i, local in enumerate(self._contacts()):
                 a = R @ local
                 row = 12 * k + 3 * i
                 skew = np.array([[0, a[2], -a[1]], [-a[2], 0, a[0]], [a[1], -a[0], 0]])

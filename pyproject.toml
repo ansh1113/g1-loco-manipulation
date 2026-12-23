@@ -11,7 +11,7 @@ requires-python = ">=3.10"
 license = "MIT AND BSD-3-Clause"
 license-files = ["LICENSE", "src/g1loco/assets/*/LICENSE"]
 authors = [{ name = "Ansh Bhansali" }]
-dependencies = ["mujoco>=3.3", "numpy>=1.26", "scipy>=1.11", "daqp>=0.7"]
+dependencies = ["mujoco>=3.5", "numpy>=1.26", "scipy>=1.11", "daqp>=0.7"]
 
 [project.optional-dependencies]
 viz = ["matplotlib>=3.8", "imageio>=2.34", "imageio-ffmpeg>=0.5", "pillow>=10"]

@@ -41,9 +41,9 @@ def _add(scene, kind, size, pos, mat, rgba):
 
 def _overlay(scene, frame):
     eye = np.eye(3)
-    for side, x, y, yaw in frame.get("footholds", ()):
+    for side, x, y, yaw, z in frame.get("footholds", ()):
         _add(scene, mujoco.mjtGeom.mjGEOM_BOX, [FOOT_HALF_LENGTH, FOOT_HALF_WIDTH + 0.008, 0.002],
-             [x, y, 0.003], rotz(yaw), LEFT if side == "left" else RIGHT)
+             [x, y, z + 0.003], rotz(yaw), LEFT if side == "left" else RIGHT)
     com = frame["com"]
     disc = mujoco.mjtGeom.mjGEOM_CYLINDER
     _add(scene, disc, [0.016, 0.002, 0], [com[0], com[1], 0.007], eye, COM)

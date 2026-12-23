@@ -1,6 +1,6 @@
 """Regenerate the README figures and videos from results/ and fresh simulations.
 
-    MUJOCO_GL=egl python scripts/make_media.py [push walk mission shove]
+    MUJOCO_GL=egl python scripts/make_media.py [push walk mission shove course delivery]
 """
 
 import json
@@ -108,9 +108,42 @@ def shove_video(impulse=12.0, direction=90.0, when=2.44):
         render_video(sim.scene, frames, OUT / f"push_{mode}.gif", cam, size=(420, 336), fps=15)
 
 
+def _videos(name, sim, camera, speed=2.0):
+    from g1loco.render import frames_from_log, render_video
+
+    render_video(sim.scene, frames_from_log(sim.log), OUT / f"{name}.mp4", camera)
+    render_video(sim.scene, frames_from_log(sim.log, fps=12, speed=speed), OUT / f"{name}.gif",
+                 camera, size=(480, 336), fps=12)
+
+
+def course_video(seed=4):
+    """A random imperfect robot on stairs that only its camera sees."""
+    from g1loco.bench import random_course
+    from g1loco.mission import Mission
+    from g1loco.realism import Reality
+    from g1loco.render import Camera
+
+    targets, obstacles, blocks = random_course(seed)
+    m = Mission(targets, obstacles, blocks=blocks, vision=True, record=True,
+                reality=Reality.sample(seed))
+    assert m.run(verbose=True).completed
+    _videos("course", m.sim, Camera(azimuth=125, elevation=-14, distance=3.0))
+
+
+def delivery_video(seed=1):
+    from g1loco.bench import random_delivery
+    from g1loco.delivery import Delivery
+    from g1loco.realism import Reality
+    from g1loco.render import Camera
+
+    m = Delivery(*random_delivery(seed), record=True, reality=Reality.sample(seed))
+    assert m.run(verbose=True).delivered
+    _videos("delivery", m.sim, Camera(azimuth=140, elevation=-18, distance=2.4))
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     jobs = {"push": push_figure, "walk": walk_figure, "mission": mission_video,
-            "shove": shove_video}
+            "shove": shove_video, "course": course_video, "delivery": delivery_video}
     for name in sys.argv[1:] or jobs:
         jobs[name]()

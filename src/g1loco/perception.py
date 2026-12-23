@@ -1,0 +1,295 @@
+"""What the robot sees: a head-mounted depth camera feeding an elevation map.
+
+The camera sits where the G1 carries its RealSense D435 and looks down at the ground ahead.
+Its depth image is turned into points with the robot's *own estimate* of where the camera is,
+so calibration, attitude and odometry errors end up in the map as they would in reality.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import mujoco
+import numpy as np
+from scipy import ndimage
+
+from .geometry import rot2
+from .model import FOOT_HALF_LENGTH, FOOT_HALF_WIDTH
+
+CAMERA_POS = np.array([0.0576, 0.0175, 0.4299])  # in the torso frame
+CAMERA_PITCH = 0.8308  # rad below horizontal
+
+
+@dataclass
+class CameraConfig:
+    fov: tuple = (87.0, 58.0)  # degrees, horizontal and vertical
+    rays: tuple = (88, 56)
+    max_range: float = 3.0
+    depth_noise: float = 0.002  # m, plus a part that grows with the square of the distance
+    depth_noise_sq: float = 0.002
+    dropout: float = 0.02  # share of pixels without a reading
+    period: float = 0.1  # s between images
+
+
+class DepthCamera:
+    def __init__(self, config: CameraConfig | None = None, seed: int = 0):
+        self.cfg = c = config or CameraConfig()
+        self.rng = np.random.default_rng(seed)
+        half = np.tan(np.deg2rad(c.fov) / 2)
+        u, v = np.meshgrid(np.linspace(-1, 1, c.rays[0]) * half[0],
+                           np.linspace(-1, 1, c.rays[1]) * half[1])
+        rays = np.column_stack([np.ones(u.size), -u.ravel(), -v.ravel()])
+        self.depth_scale = 1.0 / np.linalg.norm(rays, axis=1)
+        s, k = np.sin(CAMERA_PITCH), np.cos(CAMERA_PITCH)
+        tilt = np.array([[k, 0, s], [0, 1, 0], [-s, 0, k]])
+        self.rays = (rays * self.depth_scale[:, None]) @ tilt.T  # unit vectors, torso frame
+
+    def shoot(self, m, d, torso: int) -> np.ndarray:
+        """Range along every ray (nan without a reading), from the true simulator state."""
+        c = self.cfg
+        R = d.xmat[torso].reshape(3, 3)
+        origin = d.xpos[torso] + R @ CAMERA_POS
+        n = len(self.rays)
+        geom, dist = np.zeros(n, np.int32), np.zeros(n)
+        group = np.array([1, 0, 0, 1, 0, 0], np.uint8)  # scene and robot collision shapes
+        mujoco.mj_multiRay(m, d, origin, (self.rays @ R.T).ravel(), group, 1, -1, geom, dist,
+                           None, n, c.max_range)
+        hit = geom >= 0
+        hit[hit] = m.geom_bodyid[geom[hit]] == 0  # drop what the robot sees of itself
+        depth = dist * self.depth_scale
+        noise = c.depth_noise + c.depth_noise_sq * depth**2
+        dist = dist + self.rng.normal(0, 1, n) * noise / self.depth_scale
+        hit &= self.rng.random(n) > c.dropout
+        return np.where(hit, dist, np.nan)
+
+    def points(self, ranges, position, rotation) -> tuple[np.ndarray, np.ndarray]:
+        """Hit points in the frame in which the torso pose is given, and their noise (m)."""
+        ok = np.isfinite(ranges)
+        local = CAMERA_POS + self.rays[ok] * ranges[ok, None]
+        depth = ranges[ok] * self.depth_scale[ok]
+        noise = self.cfg.depth_noise + self.cfg.depth_noise_sq * depth**2
+        return position + local @ np.asarray(rotation).T, noise
+
+
+@dataclass
+class MapConfig:
+    cell: float = 0.025
+    size: tuple = (12.0, 8.0)  # m, centred a little ahead of the start
+    origin: tuple = (-3.0, -4.0)
+    seen: float = 0.4  # share of the sole that must be seen before it can be ruled out
+    flatness: float = 0.012  # height range allowed under one foot (m)
+    foot_margin: float = 0.015
+    spare_margin: float = 0.030  # wanted in addition, for a map that is a little off
+    tall: float = 0.30  # sticks out this much above its surroundings: hits the body
+    cell_noise: float = 0.0015  # m, error shared by all points of one image in a cell
+    forgetting: float = 0.0008  # m per image, how fast an old height loses its weight
+    doubt: float = 3.0  # extra height range allowed per standard deviation of the map
+
+
+class HeightMap:
+    """Robot-centric elevation map with the queries that footstep planning needs."""
+
+    def __init__(self, config: MapConfig | None = None):
+        self.cfg = c = config or MapConfig()
+        shape = tuple(int(round(s / c.cell)) for s in c.size)
+        self.height = np.zeros(shape)
+        self.count = np.zeros(shape)
+        self.var = np.full(shape, 0.01**2)
+        self.version = 0
+        self._derived = None
+        self._soles: dict = {}
+        m = c.foot_margin
+        gx = np.linspace(-FOOT_HALF_LENGTH - m, FOOT_HALF_LENGTH + m, 10)
+        gy = np.linspace(-FOOT_HALF_WIDTH - 0.005 - m, FOOT_HALF_WIDTH + 0.005 + m, 5)
+        self._sole = np.stack(np.meshgrid(gx, gy, indexing="ij"), -1).reshape(-1, 2)
+        grow = 1 + c.spare_margin / np.abs(self._sole).max(0)
+        self._wide_sole = np.vstack([self._sole, self._sole * grow])
+
+    @classmethod
+    def from_scene(cls, scene, config: MapConfig | None = None) -> HeightMap:
+        """The exact map, for tests and for planning with a known world."""
+        hm = cls(config)
+        c = hm.cfg
+        i, j = np.indices(hm.height.shape)
+        x = c.origin[0] + (i + 0.5) * c.cell
+        y = c.origin[1] + (j + 0.5) * c.cell
+        for b in scene.blocks:
+            inside = (abs(x - b.x) <= b.half_x) & (abs(y - b.y) <= b.half_y)
+            hm.height[inside] = np.maximum(hm.height[inside], b.height)
+        for o in scene.obstacles:
+            inside = np.hypot(x - o.x, y - o.y) <= o.radius + c.cell / 2
+            hm.height[inside] = np.maximum(hm.height[inside], o.height)
+        hm.count[:] = 100.0
+        hm.var[:] = 0.0
+        hm.version = 1
+        return hm
+
+    # ---------------------------------------------------------------- building
+    def index(self, xy) -> tuple[np.ndarray, np.ndarray]:
+        c = self.cfg
+        ij = np.floor((np.asarray(xy) - c.origin) / c.cell).astype(int)
+        i = np.clip(ij[..., 0], 0, self.height.shape[0] - 1)
+        j = np.clip(ij[..., 1], 0, self.height.shape[1] - 1)
+        return i, j
+
+    def insert(self, points: np.ndarray, noise: np.ndarray) -> None:
+        """Fuse one image worth of points."""
+        shape = self.height.shape
+        inside = ((points[:, :2] > self.cfg.origin)
+                  & (points[:, :2] < np.add(self.cfg.origin, self.cfg.size))).all(1)
+        points, noise = points[inside], noise[inside]
+        if not len(points):
+            return
+        flat = np.ravel_multi_index(self.index(points[:, :2]), shape)
+        n = np.bincount(flat, minlength=self.height.size)
+        seen = np.flatnonzero(n)
+        mean = np.bincount(flat, points[:, 2], minlength=self.height.size)[seen] / n[seen]
+        top = np.full(self.height.size, -np.inf)
+        np.maximum.at(top, flat, points[:, 2])
+        top = top[seen]
+        new = np.where(top - mean > 0.04, top, mean)  # on the side of something: take its top
+        spread = np.bincount(flat, noise**2, minlength=self.height.size)[seen] / n[seen] ** 2
+        spread += self.cfg.cell_noise**2
+        h, k, var = (a.reshape(-1) for a in (self.height, self.count, self.var))
+        old = h[seen]
+        # A tall object seen lower down in this image is still as tall as before.
+        new = np.where((k[seen] > 0) & (old > self.cfg.tall) & (new > 0.1) & (new < old), old, new)
+        before = np.where(k[seen] > 0, var[seen] + self.cfg.forgetting**2, 1e6)
+        # A clear jump is a change in the scene or an edge, not noise: start over.
+        before[abs(new - old) > 0.03 + 4 * np.sqrt(spread)] = 1e6
+        gain = before / (before + spread)
+        h[seen] = old + gain * (new - old)
+        var[seen] = gain * spread
+        k[seen] += n[seen]
+        self.version += 1
+
+    def _layers(self):
+        """Heights with unseen cells filled in, and distance to the nearest tall object."""
+        if self._derived is None or self._derived[0] != self.version:
+            known = self.count > 0
+            if known.any() and not known.all():
+                i, j = ndimage.distance_transform_edt(~known, return_distances=False,
+                                                      return_indices=True)
+                filled = self.height[i, j]
+            else:
+                filled = self.height
+            tall = filled - ndimage.minimum_filter(filled, 17) > self.cfg.tall
+            far = np.full(filled.shape, 10.0)
+            if tall.any():
+                far = ndimage.distance_transform_edt(~tall) * self.cfg.cell
+            self._derived = (self.version, filled, far)
+            self._soles = {}
+        return self._derived[1:]
+
+    # ----------------------------------------------------------------- queries
+    def foothold(self, x: float, y: float, yaw: float, slack: float = 0.0) -> tuple[bool, float]:
+        """Is there room for a whole flat foot here, and at which height?"""
+        filled, _ = self._layers()
+        cells = self.index(self._sole @ rot2(yaw).T + (x, y))
+        h = filled[cells]
+        known = self.count[cells] > 0
+        z = float(np.median(h))
+        if known.mean() < self.cfg.seen:
+            return True, z
+        sigma = math.sqrt(self.var[cells][known].mean())
+        allowed = self.cfg.flatness + slack + self.cfg.doubt * sigma
+        return bool(h[known].max() - h[known].min() < allowed), z
+
+    def sole_maps(self, yaw: float) -> tuple[np.ndarray, ...]:
+        """For a foot centred on every cell: usable?, mean height, highest point, seen?,
+        roughness, and roughness including a spare margin around the sole.
+
+        Same test as ``foothold`` with the heading rounded to 7.5 degrees, but for the whole
+        map at once, which is what makes A* over thousands of footholds quick.
+        """
+        filled, _ = self._layers()
+        k = int(round(yaw / (np.pi / 24))) % 24  # a rectangle repeats every half turn
+        if k not in self._soles:
+            pad = 10
+            R = rot2(k * np.pi / 24)
+            offsets, wide = (np.unique(np.round(p @ R.T / self.cfg.cell).astype(int), axis=0) + pad
+                             for p in (self._sole, self._wide_sole))
+            h = np.pad(filled, pad, mode="edge")
+            known = np.pad(self.count > 0, pad, mode="edge")
+            var = np.pad(self.var, pad, mode="edge") * known
+            nx, ny = filled.shape
+            low, high = np.full((nx, ny), np.inf), np.full((nx, ny), -np.inf)
+            mean, doubt, share = (np.zeros((nx, ny)) for _ in range(3))
+            for i, j in offsets:
+                window = np.s_[i : i + nx, j : j + ny]
+                part, ok = h[window], known[window]
+                np.minimum(low, part, out=low, where=ok)
+                np.maximum(high, part, out=high, where=ok)
+                mean += part
+                doubt += var[window]
+                share += ok
+            n = len(offsets)
+            allowed = self.cfg.flatness + self.cfg.doubt * np.sqrt(doubt / np.maximum(share, 1))
+            seen = share >= self.cfg.seen * n
+            wide_low, wide_high = np.where(seen, low, 0.0), np.where(seen, high, 0.0)
+            for i, j in wide:
+                window = np.s_[i : i + nx, j : j + ny]
+                np.minimum(wide_low, h[window], out=wide_low, where=known[window] & seen)
+                np.maximum(wide_high, h[window], out=wide_high, where=known[window] & seen)
+            self._soles[k] = (~seen | (high - low < allowed), mean / n,
+                              np.maximum(high, mean / n), seen,
+                              np.where(seen, high - low, 0.0), wide_high - wide_low)
+        return self._soles[k]
+
+    def cell(self, x: float, y: float) -> tuple[int, int]:
+        c, (nx, ny) = self.cfg, self.height.shape
+        return (min(max(int((x - c.origin[0]) / c.cell), 0), nx - 1),
+                min(max(int((y - c.origin[1]) / c.cell), 0), ny - 1))
+
+    def clearance(self, x: float, y: float) -> float:
+        """Distance from the body axis to the nearest tall object."""
+        return float(self._layers()[1][self.index((x, y))])
+
+    def highest(self, start, end, yaw: float) -> float:
+        """Highest ground under the sole on a straight path between two foot positions."""
+        filled, _ = self._layers()
+        sole = self._sole @ rot2(yaw).T
+        s = np.linspace(0.0, 1.0, 9)[:, None, None]
+        path = np.asarray(start) + s * (np.asarray(end) - start)
+        return float(filled[self.index(path + sole)].max())
+
+    def way_clear(self, start, end, yaw: float, z: float) -> float:
+        """Share of a straight path that a sole at height ``z`` can move along freely."""
+        filled, _ = self._layers()
+        s = np.linspace(0.0, 1.0, 17)
+        path = np.asarray(start) + s[:, None, None] * (np.asarray(end) - start)
+        blocked = filled[self.index(path + self._sole @ rot2(yaw).T)].max(1) > z
+        return float(s[max(int(np.argmax(blocked)) - 1, 0)]) if blocked.any() else 1.0
+
+    def safe_region(self, x, y, yaw, limit: float = 0.24, step: float = 0.02):
+        """Box ((x_min, x_max), (y_min, y_max)) around a foothold, in the foot frame, inside
+        which the foot can land anywhere on the same surface."""
+        filled, _ = self._layers()
+        R = rot2(yaw)
+        reach = np.arange(-limit, limit + 1e-9, step)
+        gx, gy = np.meshgrid(reach, reach, indexing="ij")
+        centres = np.stack([gx, gy], -1)[:, :, None] + self._sole
+        cells = self.index(centres @ R.T + (x, y))
+        h = filled[cells]
+        allowed = self.cfg.flatness + self.cfg.doubt * np.sqrt(self.var[cells].mean(2))
+        z = np.median(filled[self.index(self._sole @ R.T + (x, y))])
+        known = self.count[cells] > 0
+        spread = np.where(known, h, -np.inf).max(2) - np.where(known, h, np.inf).min(2)
+        free = (known.mean(2) < self.cfg.seen) | (spread < allowed)
+        free &= abs(np.median(h, 2) - z) < 0.02
+        mid = len(reach) // 2
+        lo, hi = [mid, mid], [mid, mid]
+        growing = [(0, -1), (0, 1), (1, -1), (1, 1)]
+        while growing:
+            for axis, sign in list(growing):
+                a, b = list(lo), list(hi)
+                edge = b if sign > 0 else a
+                edge[axis] += sign
+                if not 0 <= edge[axis] < len(reach):
+                    growing.remove((axis, sign))
+                elif free[a[0] : b[0] + 1, a[1] : b[1] + 1].all():
+                    lo, hi = a, b
+                else:
+                    growing.remove((axis, sign))
+        return tuple((float(reach[lo[k]]), float(reach[hi[k]])) for k in range(2))

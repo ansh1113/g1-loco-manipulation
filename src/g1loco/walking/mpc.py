@@ -82,7 +82,7 @@ class WalkingMPC:
         self.failures = 0
 
     def solve(self, t: float, com, vel, zmp_prev, gait: Gait, ref, plan_steps: list,
-              swing_xy=None, world_plan=None) -> MPCResult:
+              swing_xy=None, world_plan=None, regions=None) -> MPCResult:
         """``ref(times) -> (pos, vel)``; ``plan_steps[i]`` is the nominal xy of contact i."""
         cfg, n, w = self.cfg, self.cfg.n, self.omega
         mids = t + (np.arange(n) + 0.5) * cfg.dt
@@ -217,6 +217,12 @@ class WalkingMPC:
                     add(row, min(swing_xy[ax] - budget, here), max(swing_xy[ax] + budget, here))
             safe = plan_steps if world_plan is None else world_plan
             self._obstacle_rows(gait.contacts[i], safe[i], j, nz, add)
+            if regions and i in regions:  # stay on the surface chosen by the planner
+                centre, yaw, box = regions[i]
+                for axis, (low, high) in zip(rot2(yaw).T, box, strict=True):
+                    row = np.zeros(2 * nz)
+                    row[j], row[nz + j] = axis
+                    add(row, axis @ centre + low, axis @ centre + high, SOFT)
 
         A = np.array(rows)
         x, _, flag, _ = daqp.solve(

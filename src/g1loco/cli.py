@@ -55,10 +55,36 @@ def push(args):
     _finish(sim, args)
 
 
+def course(args):
+    from .bench import random_course
+    from .mission import Mission
+    from .realism import Reality
+
+    targets, obstacles, blocks = random_course(args.seed)
+    m = Mission(targets, obstacles, blocks=blocks, vision=True, record=bool(args.video),
+                reality=Reality.sample(args.seed) if args.realistic else None)
+    result = m.run(verbose=True)
+    print("course completed" if result.completed else "course failed")
+    _finish(m.sim, args)
+
+
+def deliver(args):
+    from .bench import random_delivery
+    from .delivery import Delivery
+    from .realism import Reality
+
+    item, destination, obstacles = random_delivery(args.seed)
+    m = Delivery(item, destination, obstacles, vision=args.camera, record=bool(args.video),
+                 reality=Reality.sample(args.seed) if args.realistic else None)
+    print("delivered" if m.run(verbose=True).delivered else "not delivered")
+    _finish(m.sim, args)
+
+
 def bench(args):
     from . import bench as b
 
-    suites = {"walking": b.walking, "push": b.push_recovery, "missions": b.missions}
+    suites = {"walking": b.walking, "push": b.push_recovery, "missions": b.missions,
+              "realism": b.realism, "terrain": b.terrain, "delivery": b.delivery}
     for name in args.suite or suites:
         data = suites[name]()
         print(name, json.dumps({k: v for k, v in data.items() if k != "trials"}, indent=1))
@@ -88,8 +114,18 @@ def main(argv=None):
     c.add_argument("--direction", type=float, default=0.0, help="deg, 0 = forward, 90 = left")
     c.add_argument("--time", type=float, default=2.44)
     c.add_argument("--video")
+    c = command(course, "climb stairs or cross slabs that only the depth camera sees")
+    c.add_argument("--seed", type=int, default=0, help="even: stairs, odd: slabs")
+    c.add_argument("--realistic", action="store_true", help="a random imperfect robot")
+    c.add_argument("--video")
+    c = command(deliver, "pick up an object, carry it and set it down elsewhere")
+    c.add_argument("--seed", type=int, default=0)
+    c.add_argument("--realistic", action="store_true", help="a random imperfect robot")
+    c.add_argument("--camera", action="store_true", help="find obstacles with the camera")
+    c.add_argument("--video")
     c = command(bench, "run the benchmarks behind the README")
-    c.add_argument("suite", nargs="*", help="walking, push, missions (default: all)")
+    c.add_argument("suite", nargs="*", 
+                   help="walking, push, missions, realism, terrain, delivery (default: all)")
     c.add_argument("--out", default="results")
 
     args = p.parse_args(argv)

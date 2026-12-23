@@ -17,8 +17,9 @@ WholeBodyController (QP)            500 Hz: 29 joint torques
 MuJoCo                              full G1 dynamics and contacts
 ```
 
-Everything below the planner runs in closed loop on the simulated state. There is one
-simulation from the first step to the last reach.
+Everything below the planner runs in closed loop. There is one simulation from the first step to
+the last reach. The state is either the true one or, for a realistic robot, an estimate from
+noisy and delayed sensors.
 
 ## Footstep planning: `planning/footsteps.py`
 
@@ -78,9 +79,73 @@ CoM weight fixed the largest single cause of falls.
 `Jdot·qdot` terms come from MuJoCo's recursive algorithms evaluated at zero acceleration, and
 are tested against finite differences.
 
+## An imperfect robot: `realism.py`, `estimator.py`
+
+The controller keeps its nominal model. `Reality.sample(seed)` decides what it is really
+connected to:
+
+| What | Range on a random robot |
+|---|---|
+| Sensor and command delay | 2 to 4 ms, and 0 to 4 ms |
+| Motor torque lag / strength per joint | 1 to 5 ms / ±7 % |
+| Mass per link, torso payload, torso CoM | ±7 %, -1 to +2 kg, ±15 mm per axis |
+| Sole friction coefficient | 0.45 to 1.0 |
+| Joint friction, rotor inertia | ±50 %, ±20 % |
+| Encoders | 0.5 mrad noise, 3 mrad calibration error (standard deviations) |
+| IMU | gyro and accelerometer noise and bias, 5 mrad tilt bias, drifting heading |
+
+- **State estimation:** a Kalman filter fuses leg kinematics of the feet on the ground with the
+  accelerometer. Contact forces are inferred from joint torques, since the G1 has no foot force
+  sensors.
+- **Delay:** the estimate is predicted forward with the last commanded acceleration.
+- **Motor interface:** like the real drives, each motor gets a torque plus a joint target with
+  gains, and closes that loop itself, without the delay. The RL baseline uses the same
+  interface.
+- **Late contact:** if a foot has not landed when planned, the robot keeps its weight on the
+  other one instead of stepping into a hole. This removed most falls.
+- **Unknown balance point:** a wrong mass distribution shows up as a constant balance error,
+  which the controller learns while walking (time constant 1 s).
+
+## Seeing the ground: `perception.py`, `planning/terrain.py`
+
+A simulated depth camera in the head (modelled on the G1's RealSense D435, with noise and
+dropouts) takes ten images per second. They are fused into a 2.5 cm height map: each cell is a
+small Kalman filter that also tracks how much it can be trusted.
+
+- **Footholds:** a foot may land where the ground under the whole sole is flat, within what the
+  map's uncertainty allows. Unseen ground cannot rule out a plan, because the camera will look
+  before the foot gets there.
+- **Planning:** the same A*, with extra cost for climbing, roughness and landing near an edge.
+- **Replanning:** when new images invalidate a coming foothold, the remaining steps are planned
+  again in mid-stride, preferring to start in the direction the robot is already moving.
+- **Balance:** the MPC may only move a foothold within the flat patch around it.
+- **Swing:** the foot rises before it moves over a riser and lowers only after its heel has
+  passed an edge. Early contact is believed only if the foot can be near the ground.
+
+With the camera on, neither planner nor controller is told about obstacles or terrain. Target
+positions are given, as seen from the robot with 5 mm noise.
+
+## Picking things up: `hands.py`, `delivery.py`
+
+The model gets Unitree's three-finger Dex3 hands. The whole-body controller still commands 29
+joints. The 14 finger motors have their own torque-limited controller, which sets grip force.
+
+1. Walk to a stance from which one hand reaches the object.
+2. Approach with a level hand from behind, close two fingers around the front and the thumb
+   from behind, lift, and pull back clear of the stand.
+3. Check that the fingers stopped early: closing fully means an empty hand.
+4. Walk with the arm held still. The object's weight is not modelled. The learned balance
+   offset absorbs it.
+5. Above the destination, turn the hand until the *object* is upright, since it
+   can swing far over in the hand while walking. Aim its underside, lower it, let go.
+
+Step 5 mattered most: aiming the hand instead of the object made most objects topple.
+
 ## Assumptions
 
-- The controller reads the true simulated state. There is no estimator and no sensor noise.
-- Joint torques are applied directly, without motor dynamics or delay.
-- The ground is flat, and obstacle positions are known.
-- Obstacles are cylinders.
+- The plant is still a simulator. Contacts, motor heat, cable drag, structural flex and camera
+  artefacts such as motion blur or reflective floors are simplified or missing.
+- The object and its destination are localised by an ideal detector with 5 mm noise.
+- Objects are upright cylinders of 5 to 7 cm diameter and up to 0.6 kg, on clear stands.
+- The benchmark courses have flat treads. There are no ramps, loose stones or soft ground.
+- The ideal-robot benchmarks (`push`, `walking`, `missions`) read the true simulated state.

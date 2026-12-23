@@ -27,7 +27,8 @@ def quintic_step(x, v, a, goal, T, dt, v_goal=0.0):
 
 class SwingFoot:
     """Horizontal motion re-solves a quintic to the current target each tick; the vertical
-    motion is a fixed up-down profile that presses gently into the ground at touchdown."""
+    motion goes up to ``height`` and down to the ground at ``goal_z``, pressing gently into it
+    at touchdown. All heights are absolute."""
 
     def __init__(self, xy, yaw: float, z: float, duration: float, height: float = 0.07,
                  settle: float = 0.06, touchdown_speed: float = -0.10):
@@ -38,21 +39,30 @@ class SwingFoot:
         self.duration, self.height = duration, height
         self.settle, self.touchdown_speed = settle, touchdown_speed
         self.t = 0.0
+        self.start_z = z
 
-    def advance(self, dt: float, target_xy, target_yaw: float):
+    def lift(self, height: float) -> None:
+        """Raise the apex while the foot is still going up."""
+        self.height = max(self.height, height)
+
+    def advance(self, dt: float, target_xy, target_yaw: float, goal_z: float = 0.0,
+                floor: float = -np.inf):
         """Returns position, yaw, velocity (x, y, z, yaw rate) and matching acceleration."""
         goal = np.array([*target_xy, self.s[0, 2] + wrap(target_yaw - self.s[0, 2])])
         T_xy = max(self.duration - self.settle - self.t, 0.0)  # arrive before touchdown
         self.s = np.array(quintic_step(*self.s, goal, T_xy, dt))
-        half = 0.45 * self.duration
+        # Up a step: lift before the toe gets to its edge. Down: descend behind the heel.
+        half = float(np.clip(0.45 - 1.6 * (goal_z - self.start_z), 0.28, 0.60)) * self.duration
         if self.t < half:
             self.z = np.array(quintic_step(*self.z, self.height, half - self.t, dt))
         elif self.t < self.duration:
             self.z = np.array(
-                quintic_step(*self.z, 0.0, self.duration - self.t, dt, self.touchdown_speed)
+                quintic_step(*self.z, goal_z, self.duration - self.t, dt, self.touchdown_speed)
             )
         else:  # late contact: keep reaching down
             self.z = np.array([self.z[0] + self.touchdown_speed * dt, self.touchdown_speed, 0.0])
+        if self.z[0] < floor and self.z[1] < 0.0:
+            self.z = np.array([self.z[0], 0.0, 0.0])
         self.t += dt
         p = np.array([self.s[0, 0], self.s[0, 1], self.z[0]])
         v = np.array([self.s[1, 0], self.s[1, 1], self.z[1], self.s[1, 2]])

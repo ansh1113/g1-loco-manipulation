@@ -1,4 +1,9 @@
-"""Closed-loop MuJoCo simulation, disturbances and logging."""
+"""Closed-loop MuJoCo simulation, disturbances and logging.
+
+Without a ``Reality`` the controller reads the true state. With one, it only gets what the
+estimator makes of noisy, delayed sensors, and its torques pass through imperfect motors.
+``sim.robot`` is always the controller's view; ``sim.truth`` is the real thing.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +13,11 @@ import mujoco
 import numpy as np
 
 from .controller import ControllerConfig, LocoManipController
+from .estimator import StateEstimator
+from .hands import HandController
 from .model import SIDES, Robot, Scene, build_model
+from .perception import DepthCamera, HeightMap
+from .realism import Hardware, Reality
 from .rl import RLWalkController
 
 
@@ -24,33 +33,99 @@ class Push:
 class Simulation:
     def __init__(self, scene: Scene | None = None, config: ControllerConfig | None = None,
                  start=(0.0, 0.0, 0.0), pushes: list[Push] | None = None, record: bool = False,
-                 controller: str = "wbc"):
+                 controller: str = "wbc", reality: Reality | None = None,
+                 vision: bool = False):
         self.scene = scene or Scene()
         self.m = build_model(self.scene)
         self.d = mujoco.MjData(self.m)
-        config = config or ControllerConfig()
-        self.robot = Robot(self.m, config.crouch)
-        self.d.qpos[:] = self.robot.standing_qpos(*start)
+        if config is None:
+            config = (ControllerConfig() if reality is None and not vision
+                      else ControllerConfig.robust(terrain=vision))
+        self.robot = Robot(build_model(self.scene, controlled=True), config.crouch)
+        self._index()
+        self._truth = self.robot
+        self.hardware = self.estimator = None
+        if reality is not None:
+            reality.perturb(self.m)
+            self._truth = Robot(build_model(self.scene, controlled=True), config.crouch)
+            self.hardware = Hardware(self.m, reality, self.qi[7:], self.vi[6:], self.ui)
+            self.estimator = StateEstimator(self.robot)
+        self.d.qpos[self.qi] = self.robot.standing_qpos(*start)
         mujoco.mj_forward(self.m, self.d)
         if controller == "rl":
             self.ctrl = RLWalkController(self.robot)
-            self.d.qpos[:] = self.ctrl.initial_qpos()
+            self.d.qpos[self.qi] = self.ctrl.initial_qpos()
         else:
             config.dt = self.scene.timestep
-            self.ctrl = LocoManipController(self.robot, config, self.scene.obstacles)
-        self.ctrl.reset(self.d.qpos, self.d.qvel)
+            known = [] if vision else self.scene.obstacles  # with a camera: find them yourself
+            self.ctrl = LocoManipController(self.robot, config, known)
+        mujoco.mj_forward(self.m, self.d)
+        self.ctrl.reset(*self.state)
+        if self.estimator is not None:
+            self.estimator.reset(self.state[0])
+        self.hands = HandController(self.m) if self.scene.hands else None
+        self._tau = self._qdd = None
+        self.camera = self.map = None
+        if vision:
+            self.camera = DepthCamera(seed=reality.seed if reality else 0)
+            self.map = self.ctrl.terrain = HeightMap()
         self.pushes = pushes or []
         self.foot_geom = {
-            s: {g for g in range(self.m.ngeom) if self.m.geom_bodyid[g] == self.robot.foot[s]
+            s: {g for g in range(self.m.ngeom) if self.m.geom_bodyid[g] == self.foot[s]
                 and self.m.geom_contype[g]} for s in SIDES
         }
         self.record = record
         self.log: dict[str, list] = {}
         self.fallen = False
 
+    def _index(self) -> None:
+        """Where the controller's 29 joints and main links are in the simulated model."""
+        m, joints = self.m, [self.m.joint(n) for n in self.robot.joint_names]
+        self.qi = np.r_[0:7, [j.qposadr[0] for j in joints]]
+        self.vi = np.r_[0:6, [j.dofadr[0] for j in joints]]
+        driven = list(m.actuator_trnid[:, 0])
+        self.ui = np.array([driven.index(j.id) for j in joints])
+        self.pelvis, self.torso = m.body("pelvis").id, m.body("torso_link").id
+        self.foot = {s: m.body(f"{s}_ankle_roll_link").id for s in SIDES}
+
+    @property
+    def state(self) -> tuple[np.ndarray, np.ndarray]:
+        """True position and velocity of the robot without fingers and loose objects."""
+        return self.d.qpos[self.qi], self.d.qvel[self.vi]
+
     @property
     def time(self) -> float:
         return float(self.d.time)
+
+    @property
+    def truth(self) -> Robot:
+        """The real robot's kinematics, for measuring results. Not for control."""
+        if self._truth is not self.robot:
+            self._truth.update(*self.state)
+        return self._truth
+
+    def locate(self, point) -> np.ndarray:
+        """A world point as the robot sees it: measured relative to its real body and
+        expressed in its own, slowly drifting, estimate of the world frame."""
+        if self.estimator is None:
+            return np.asarray(point, dtype=float)
+        d, est = self.d, self.robot.d
+        real, believed = (np.zeros((3, 3)) for _ in range(2))
+        mujoco.mju_quat2Mat(real.reshape(-1), d.qpos[3:7])
+        mujoco.mju_quat2Mat(believed.reshape(-1), est.qpos[3:7])
+        noise = self.hardware.rng.normal(0, self.hardware.reality.camera_noise, 3)
+        return est.qpos[:3] + believed @ (real.T @ (np.asarray(point) - d.qpos[:3]) + noise)
+
+    def observe(self):
+        """(qpos, qvel, foot forces) as the controller gets to know them."""
+        if self.estimator is None:
+            return *self.state, self.foot_forces()
+        stance = getattr(self.ctrl, "stance", SIDES)
+        qpos, qvel = self.estimator.update(self.hardware.sense(self.d), stance,
+                                           getattr(self.ctrl, "foot_ground", None))
+        self.robot.update(qpos, qvel)
+        forces = self.estimator.update_forces(qvel, self._tau)
+        return *self.estimator.predict(qpos, qvel, self._qdd), forces
 
     def foot_forces(self) -> dict[str, float]:
         out = dict.fromkeys(SIDES, 0.0)
@@ -68,27 +143,58 @@ class Simulation:
         if self.fallen:
             return False
         d = self.d
-        res = self.ctrl.step(d.qpos, d.qvel, self.foot_forces())
-        d.ctrl[:] = res.tau
-        d.xfrc_applied[self.robot.torso] = 0.0
+        state = self.observe()
+        if self.camera is not None and self.ctrl.tick % self._image_ticks == 0:
+            self._look()
+        res = self.ctrl.step(*state)
+        self._tau, self._qdd = res.tau, getattr(res, "qdd", None)
+        d.ctrl[self.ui] = res.tau if self.hardware is None else self._motors(res)
+        if self.hands is not None:
+            self.hands.step(d)
+        d.xfrc_applied[self.torso] = 0.0
         for p in self.pushes:
             if p.start <= d.time < p.start + p.duration:
-                d.xfrc_applied[self.robot.torso, :2] += p.force
+                d.xfrc_applied[self.torso, :2] += p.force
         mujoco.mj_step(self.m, d)
         self.last = res
         if self.record:
             self._log(res)
         up = 1 - 2 * (d.qpos[4] ** 2 + d.qpos[5] ** 2)
-        if self.robot.com[2] < 0.75 * self.ctrl.height or up < 0.6 or not np.isfinite(d.qpos).all():
+        height = d.subtree_com[self.pelvis, 2] - self._floor()
+        if height < 0.75 * self.ctrl.height or up < 0.6 or not np.isfinite(d.qpos).all():
             self.fallen = True
         return not self.fallen
+
+    @property
+    def _image_ticks(self) -> int:
+        return int(round(self.camera.cfg.period / self.scene.timestep))
+
+    def _look(self) -> None:
+        """Take a depth image and add it to the map, at the pose the robot believes in."""
+        ranges = self.camera.shoot(self.m, self.d, self.torso)
+        d = self.robot.d
+        if self.estimator is None:
+            self.robot.update(*self.state)
+        torso = self.robot.torso
+        self.map.insert(*self.camera.points(ranges, d.xpos[torso], d.xmat[torso].reshape(3, 3)))
+        self.ctrl.refresh_terrain()
+
+    def _floor(self) -> float:
+        """Height of the lower foot, so that climbing does not look like standing up."""
+        if not self.scene.blocks:
+            return 0.0
+        return max(0.0, min(self.d.xpos[self.foot[s], 2] for s in SIDES) - 0.04)
+
+    def _motors(self, res) -> np.ndarray:
+        q, dq = self.state
+        return self.hardware.actuate(self.ctrl.motor_command(res), q[7:], dq[6:])
 
     def _log(self, res):
         c = self.ctrl
         entry = {
             "t": self.d.time, "qpos": self.d.qpos.copy(), "com": self.robot.com.copy(),
             "com_vel": self.robot.com_vel.copy(), "tau": res.tau.copy(),
-            "qvel": self.d.qvel.copy(),
+            "qvel": self.d.qvel[self.vi],
             "zmp": res.zmp if res.zmp is not None else np.full(2, np.nan),
         }
         if isinstance(c, LocoManipController):
@@ -96,7 +202,7 @@ class Simulation:
             if c.tick % 10 == 1 or "footholds" not in self.log:
                 self._footholds = c.upcoming_footholds()
             entry["footholds"] = self._footholds
-        entry["push"] = self.d.xfrc_applied[self.robot.torso, :2].copy()
+        entry["push"] = self.d.xfrc_applied[self.torso, :2].copy()
         for k, v in entry.items():
             self.log.setdefault(k, []).append(v)
 

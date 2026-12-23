@@ -11,8 +11,10 @@ from pathlib import Path
 import numpy as np
 
 from .controller import ControllerConfig
+from .delivery import Delivery
 from .mission import Mission
-from .model import Obstacle
+from .model import Block, Item, Obstacle
+from .realism import Reality
 from .sim import Push, Simulation
 from .walking.gait import straight_steps
 
@@ -35,27 +37,36 @@ def _pool(fn, jobs, workers=None):
 
 # ------------------------------------------------------------------- push recovery
 def push_simulation(mode: str, impulse: float, direction: float, when: float,
-                    record: bool = False) -> tuple[Simulation, bool]:
-    """Walk forward, get shoved on the torso, stay up (or not)."""
+                    record: bool = False, robot: int | None = None) -> tuple[Simulation, bool]:
+    """Walk forward, get shoved on the torso, stay up (or not).
+
+    ``robot`` is the seed of a random, imperfect robot; None is the ideal one.
+    """
     a = np.deg2rad(direction)
     force = impulse / PUSH_DURATION * np.array([np.cos(a), np.sin(a)])
     push = Push(when, PUSH_DURATION, tuple(force))
+    reality = None if robot is None else Reality.sample(robot)
     if mode == "rl":
-        sim = Simulation(controller="rl", pushes=[push], record=record)
+        sim = Simulation(controller="rl", pushes=[push], record=record, reality=reality)
         sim.ctrl.command[0] = 0.5  # tracks about 0.4 m/s, like the classical gait
     else:
-        sim = Simulation(config=ControllerConfig(balance=mode), pushes=[push], record=record)
+        config = ControllerConfig() if reality is None else ControllerConfig.robust()
+        config.balance = mode
+        sim = Simulation(config=config, pushes=[push], record=record, reality=reality)
         sim.ctrl.follow(straight_steps(1.6, 0.2))
     return sim, sim.run(when + PUSH_DURATION + RECOVERY)
 
 
 def _push_trial(job):
-    return push_simulation(*job)[1]
+    *push, robot = job
+    return push_simulation(*push, robot=robot)[1]
 
 
-def push_recovery(modes=MODES, impulses=(5, 10, 15, 20), times=PUSH_TIMES, workers=None) -> dict:
-    jobs = [(m, float(j), float(d), t) for m in modes for j in impulses
-            for d in DIRECTIONS for t in times]
+def push_recovery(modes=MODES, impulses=(5, 10, 15, 20), times=PUSH_TIMES, workers=None,
+                  realistic: bool = False) -> dict:
+    cases = [(float(d), t) for d in DIRECTIONS for t in times]
+    jobs = [(m, float(j), d, t, 200 + k if realistic else None)
+            for m in modes for j in impulses for k, (d, t) in enumerate(cases)]
     ok = np.array(_pool(_push_trial, jobs, workers), dtype=float)
     ok = ok.reshape(len(modes), len(impulses), len(DIRECTIONS), len(times))
     return {
@@ -115,9 +126,56 @@ def random_mission(seed: int, n_targets: int = 2):
     return targets, obstacles
 
 
-def _mission_trial(seed: int) -> dict:
-    targets, obstacles = random_mission(seed)
-    mission = Mission(targets, obstacles)
+def random_course(seed: int):
+    """Terrain to cross with a target behind it: a staircase up and down (even seeds) or a
+    field of slabs of random height (odd seeds). Returns targets, obstacles and blocks."""
+    rng = np.random.default_rng(seed)
+    x, half_width, blocks = rng.uniform(0.5, 0.8), 1.4, []
+    if seed % 2 == 0:
+        rise, tread, n = rng.uniform(0.03, 0.08), rng.uniform(0.30, 0.40), int(rng.integers(2, 4))
+        levels = [*range(1, n), *[n] * int(rng.integers(2, 4)), *range(n - 1, 0, -1)]
+        for k in levels:
+            blocks.append(Block(x + tread / 2, 0.0, tread / 2, half_width, k * rise))
+            x += tread
+    else:
+        size = rng.uniform(0.35, 0.45)
+        for _ in range(4):
+            for k in range(6):
+                height = rng.uniform(0.0, 0.06)
+                if height > 0.01:
+                    blocks.append(Block(x + size / 2, (k - 2.5) * size, size / 2, size / 2, height))
+            x += size
+    target = np.array([x + rng.uniform(0.8, 1.0), rng.uniform(-0.4, 0.4), rng.uniform(0.85, 1.1)])
+    return [target], [Obstacle(target[0], target[1], 0.05, target[2] - 0.10)], blocks
+
+
+def random_delivery(seed: int):
+    """An object on one stand, an empty stand elsewhere, and clutter around them."""
+    rng = np.random.default_rng([seed, 5])
+    a = np.array([rng.uniform(1.0, 1.5), rng.uniform(-0.6, 0.6), rng.uniform(0.75, 0.95)])
+    angle = rng.uniform(-0.9, 0.9)
+    b = a[:2] + rng.uniform(1.3, 1.8) * np.array([np.cos(angle), np.sin(angle)])
+    b = np.append(b, rng.uniform(0.75, 0.95))
+    obstacles = [Obstacle(p[0], p[1], 0.07, p[2]) for p in (a, b)]
+    for _ in range(200):
+        if len(obstacles) >= 5:
+            break
+        p = np.array([rng.uniform(0.6, b[0]), rng.uniform(-1.2, 1.2)])
+        if all(np.hypot(p[0] - o.x, p[1] - o.y) > 0.6 for o in obstacles):
+            obstacles.append(Obstacle(p[0], p[1], rng.uniform(0.06, 0.12), 0.08))
+    item = Item(*a, radius=rng.uniform(0.028, 0.036), height=rng.uniform(0.16, 0.20),
+                mass=rng.uniform(0.2, 0.6))
+    return item, b, obstacles
+
+
+def _mission_trial(job) -> dict:
+    kind, seed, realistic, vision = job
+    if kind == "course":
+        targets, obstacles, blocks = random_course(seed)
+    else:
+        (targets, obstacles), blocks = random_mission(seed), None
+    mission = Mission(targets, obstacles, blocks=blocks, vision=vision,
+                      reality=Reality.sample(seed) if realistic else None)
     r = mission.run()
     return {
         "seed": seed, "completed": r.completed, "fallen": r.fallen, "time_s": r.time,
@@ -127,8 +185,10 @@ def _mission_trial(seed: int) -> dict:
     }
 
 
-def missions(n: int = 24, workers=None, first_seed: int = 200) -> dict:
-    trials = _pool(_mission_trial, range(first_seed, first_seed + n), workers)
+def missions(n: int = 24, workers=None, first_seed: int = 200, realistic: bool = False,
+             vision: bool = False, kind: str = "clutter") -> dict:
+    jobs = [(kind, s, realistic, vision) for s in range(first_seed, first_seed + n)]
+    trials = _pool(_mission_trial, jobs, workers)
     errors = np.array([e for t in trials for e in t["palm_errors_m"]])
     return {
         "missions": n,
@@ -141,6 +201,58 @@ def missions(n: int = 24, workers=None, first_seed: int = 200) -> dict:
         "palm_error_max_m": float(errors.max()) if len(errors) else None,
         "trials": trials,
     }
+
+
+def terrain(workers=None) -> dict:
+    """Stairs, slabs and clutter that the robot only knows from its own depth camera."""
+    return {
+        "courses": missions(workers=workers, vision=True, kind="course"),
+        "courses_random_robots": missions(workers=workers, vision=True, kind="course",
+                                          realistic=True),
+        "clutter_random_robots": missions(workers=workers, vision=True, realistic=True),
+    }
+
+
+def _delivery_trial(job) -> dict:
+    seed, realistic, vision = job
+    item, destination, obstacles = random_delivery(seed)
+    r = Delivery(item, destination, obstacles, vision=vision,
+                 reality=Reality.sample(seed) if realistic else None).run()
+    done = np.isfinite(r.error)
+    return {"seed": seed, "grasped": r.grasped, "delivered": r.delivered, "fallen": r.fallen,
+            "time_s": r.time, "hand": r.side, "footsteps": r.footsteps,
+            "error_m": r.error if done else None, "tilt_deg": r.tilt if done else None}
+
+
+def deliveries(n: int = 24, workers=None, first_seed: int = 200, realistic: bool = False,
+               vision: bool = False) -> dict:
+    jobs = [(s, realistic, vision) for s in range(first_seed, first_seed + n)]
+    trials = _pool(_delivery_trial, jobs, workers)
+    errors = [t["error_m"] for t in trials if t["delivered"]]
+    return {
+        "deliveries": n,
+        "grasped": sum(t["grasped"] for t in trials),
+        "delivered": sum(t["delivered"] for t in trials),
+        "falls": sum(t["fallen"] for t in trials),
+        "placement_error_median_m": float(np.median(errors)) if errors else None,
+        "placement_error_max_m": float(max(errors)) if errors else None,
+        "trials": trials,
+    }
+
+
+def delivery(workers=None) -> dict:
+    """Pick up an object, carry it through clutter and set it down."""
+    return {
+        "ideal": deliveries(workers=workers),
+        "random_robots": deliveries(workers=workers, realistic=True),
+        "random_robots_camera": deliveries(workers=workers, realistic=True, vision=True),
+    }
+
+
+def realism(workers=None) -> dict:
+    """The same tests on random robots, with estimated state, delays and noise."""
+    pushes = push_recovery(("full", "rl"), workers=workers, realistic=True)
+    return {"push": pushes, "missions": missions(workers=workers, realistic=True)}
 
 
 def save(name: str, data: dict, out="results") -> Path:

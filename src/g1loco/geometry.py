@@ -50,6 +50,16 @@ def rot_log(R: np.ndarray) -> np.ndarray:
     return angle / (2.0 * np.sin(angle)) * v
 
 
+def rot_exp(v: np.ndarray) -> np.ndarray:
+    """Rotation matrix of a rotation vector (Rodrigues)."""
+    angle = float(np.linalg.norm(v))
+    if angle < 1e-9:
+        return np.eye(3)
+    x, y, z = np.asarray(v) / angle
+    K = np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]])
+    return np.eye(3) + np.sin(angle) * K + (1.0 - np.cos(angle)) * K @ K
+
+
 def convex_hull(points: np.ndarray) -> np.ndarray:
     """Counter-clockwise hull (monotone chain) of (n, 2) points."""
     pts = sorted(map(tuple, np.asarray(points, dtype=float)))

@@ -6,13 +6,15 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from .control.wbc import Task, WBCConfig, WBCResult, WholeBodyController, pose_task
 from .geometry import convex_hull, polygon_margin, rect, rot_log, rotz, wrap, yaw_of
-from .model import FOOT_HALF_LENGTH, FOOT_HALF_WIDTH, SIDES, Obstacle, Robot
+from .model import FOOT_HALF_LENGTH, FOOT_HALF_WIDTH, HAND_OFFSET, SIDES, Obstacle, Robot
+from .perception import HeightMap
+from .realism import MotorCommand
 from .walking.gait import Footstep, Gait, GaitTiming
 from .walking.mpc import MPCConfig, WalkingMPC
 from .walking.preview import PreviewController
@@ -37,9 +39,14 @@ class ControllerConfig:
     mpc: MPCConfig = field(default_factory=MPCConfig)
     wbc: WBCConfig = field(default_factory=WBCConfig)
     swing_height: float = 0.07
+    edge_clearance: float = 0.015  # height above an edge before the foot moves over it (m)
+    step_over: float = 0.05  # extra lift above a low obstacle the foot passes near (m)
     max_correction: float = 0.05  # how fast the walk returns to the plan (m per step)
     lock_time: float = 0.05  # foothold frozen this long before touchdown
-    contact_force: float = 25.0  # early touchdown detection (N)
+    motor_damping: float = 1.5  # N m s/rad, closed inside the drives (only with a Reality)
+    contact_force: float = 25.0  # touchdown detection (N)
+    contact_doubt: float = 0.0  # N/m, extra force needed while the foot seems off the ground
+    wait_for_contact: float = 0.0  # keep standing up to this long for a late foot (s)
     preview_kp: float = 25.0  # CoM feedback used by the "preview" baseline
     preview_kd: float = 10.0
     w_com: float = 820.0  # horizontal: must dominate the swing leg's reaction
@@ -49,10 +56,22 @@ class ControllerConfig:
     w_pelvis: float = 2.8
     w_torso: float = 0.52
     w_hand: float = 20.0
+    w_hand_level: float = 5.0  # orientation of a hand that holds something
     w_arm_reaching: float = 0.02  # posture weight of an arm that has a hand task
     hand_ki: float = 400.0
+    learn_time: float = 0.0  # s, time constant for learning a balance offset (0 = off)
     spin_gain: float = 1.0  # share of the angular momentum the step planner accounts for
     spin_deadband: float = 0.7  # normal walking stays below this (N m s)
+
+    @staticmethod
+    def robust(terrain: bool = False) -> ControllerConfig:
+        """Gentler settings for delayed, noisy feedback on an uncertain robot, and slower
+        steps on ``terrain``."""
+        timing = GaitTiming(0.50, 0.12) if terrain else GaitTiming()
+        return ControllerConfig(
+            timing=timing,
+            wait_for_contact=0.08, contact_force=50.0, contact_doubt=8000.0, learn_time=1.0,
+            wbc=WBCConfig(sole_use=(0.9, 0.85)))
 
 
 class LocoManipController:
@@ -63,6 +82,8 @@ class LocoManipController:
         self.wbc = WholeBodyController(robot, self.cfg.wbc)
         self.obstacles = obstacles or []
         self.hand_refs: dict[str, tuple] = {}  # side -> (position, velocity, acceleration)
+        self.hand_rot: dict[str, np.ndarray] = {}  # side -> hand orientation (optional)
+        self.hand_point = {s: HAND_OFFSET.copy() for s in SIDES}  # what hand_refs refer to
         self.hand_integral = {s: np.zeros(3) for s in SIDES}
         self.arm_joints = {
             s: [i for i, n in enumerate(robot.joint_names)
@@ -78,6 +99,10 @@ class LocoManipController:
         self.swing: SwingFoot | None = None
         self.swing_index: int | None = None
         self.gait: Gait | None = None
+        large = robot.tau_max > 30
+        self.motor_damping = np.where(large, 1.0, 0.3) * self.cfg.motor_damping
+        self.terrain: HeightMap | None = None  # None: flat floor
+        self._regions: dict = {}
 
     @staticmethod
     def _joint_weight(name: str) -> float:
@@ -102,6 +127,8 @@ class LocoManipController:
         self.mpc.cfg.adjust_steps = self.adapts_steps
         self.t, self.tick = 0.0, 0
         self.zmp_cmd = r.com[:2].copy()
+        self.balance_offset = np.zeros(2)
+        self.expected_vel = None
         self.follow([])
 
     def follow(self, steps: list[Footstep]) -> None:
@@ -110,13 +137,52 @@ class LocoManipController:
         feet = {}
         for s in SIDES:
             p, R, *_ = r.sole(s)
-            feet[s] = Footstep(s, p[0], p[1], yaw_of(R))
-        steps = [Footstep(s.side, s.x, s.y, s.yaw) for s in steps]
+            feet[s] = self._footstep(s, p[:2], yaw_of(R), self.ground)
+        steps = [replace(s) for s in steps]
         self.gait = Gait(feet, steps, self.cfg.timing, self.t)
         self.world_plan = [c.xy.copy() for c in self.gait.contacts]
         self.plan_xy = [p.copy() for p in self.world_plan]
         self.swing = self.swing_index = None
         self._plan_reference()
+
+    def replan(self, steps: list[Footstep]) -> None:
+        """Swap all steps after the foot now in the air (or last landed) for new ones."""
+        g, k = self.gait, self.committed
+        g.truncate(k)
+        g.extend([replace(s) for s in steps])
+        new = [np.array([s.x, s.y]) for s in steps]
+        self.world_plan = self.world_plan[: k + 1] + [p.copy() for p in new]
+        self.plan_xy = self.plan_xy[: k + 1] + new
+        self._plan_reference()
+
+    @property
+    def committed(self) -> int:
+        """Index of the foothold that is being stepped to, or was reached last."""
+        return max(self.gait.feet(self.t).values())
+
+    def _footstep(self, side, xy, yaw, z) -> Footstep:
+        """A foothold at the mapped ground height, or at ``z`` without a (usable) map."""
+        if self.terrain is not None:
+            ok, height = self.terrain.foothold(xy[0], xy[1], yaw)
+            z = height if ok else z
+        return Footstep(side, float(xy[0]), float(xy[1]), yaw, z)
+
+    def refresh_terrain(self) -> None:
+        """The map changed: update the height of the footholds ahead."""
+        g = self.gait
+        for i in range(self.committed, len(g.contacts)):
+            if i == self.swing_index and g.phase(self.t).end - self.t < 0.15:
+                continue
+            c = g.contacts[i]
+            g.contacts[i] = self._footstep(c.side, c.xy, c.yaw, c.z)
+
+    @property
+    def foot_ground(self) -> dict[str, float] | None:
+        """Mapped ground height under each foot."""
+        if self.terrain is None:
+            return None
+        g = self.gait
+        return {g.contacts[i].side: g.contacts[i].z for i in g.feet(self.t).values()}
 
     def _plan_reference(self) -> None:
         """Run ZMP preview over the remaining footsteps from the current CoM state."""
@@ -157,7 +223,7 @@ class LocoManipController:
                 c = g.contacts[src]
                 self.world_plan.append(self.world_plan[src].copy())
                 self.plan_xy.append(self.world_plan[src].copy())
-                extra.append(Footstep(c.side, *self.world_plan[src], c.yaw))
+                extra.append(self._footstep(c.side, self.world_plan[src], c.yaw, c.z))
                 g.contacts.append(extra[-1])
             del g.contacts[-missing:]
             g.extend(extra)
@@ -165,7 +231,7 @@ class LocoManipController:
             left = max(0.0, 1.0 - self.cfg.max_correction * (j - i) / max(size, 1e-9))
             self.plan_xy[j] = self.world_plan[j] + left * offset
             c = g.contacts[j]
-            g.contacts[j] = Footstep(c.side, *self.plan_xy[j], c.yaw)
+            g.contacts[j] = self._footstep(c.side, self.plan_xy[j], c.yaw, c.z)
         self._plan_reference()
 
     @property
@@ -190,6 +256,7 @@ class LocoManipController:
         r.update(qpos, qvel)
         phase = self._update_phase(foot_force)
         com, vel = r.com[:2], r.com_vel[:2]
+        self._learn_offset(vel)
 
         if cfg.balance == "preview":
             c, v, a = (x[0] for x in self.reference([self.t]))
@@ -197,7 +264,7 @@ class LocoManipController:
             self.zmp_cmd = com - acc_xy * self.height / 9.81
         else:
             if self.tick % cfg.mpc_every == 0:
-                self._run_mpc(com, vel)
+                self._run_mpc(com + self.balance_offset, vel)
             acc_xy = self.mpc.omega**2 * (com - self.zmp_cmd)
 
         tasks = self._body_tasks(acc_xy)
@@ -208,6 +275,8 @@ class LocoManipController:
             stance = list(SIDES)
         self.stance = stance
         result = self.wbc.solve(stance, tasks)
+        expected = r.J_com @ result.qdd + r.com_bias
+        self.expected_vel = vel + expected[:2] * cfg.dt
         self.t += cfg.dt
         self.tick += 1
         return result
@@ -218,14 +287,23 @@ class LocoManipController:
         phase = g.phase(self.t)
         if self.swing_index is not None:
             side = g.contacts[self.swing_index].side
-            early = (phase.swing == self.swing_index and phase.blend(self.t) > 0.75
-                     and foot_force[side] > self.cfg.contact_force)
+            gap = self.robot.sole(side)[0][2] - g.contacts[self.swing_index].z - 0.005
+            needed = self.cfg.contact_force + self.cfg.contact_doubt * max(0.0, gap)
+            landed = foot_force[side] > needed
+            early = (phase.swing == self.swing_index and phase.blend(self.t) > 0.75 and landed)
             if early:
                 self._retime(self.t - phase.end)
                 phase = g.phase(self.t)
+            elif (phase.swing == self.swing_index and phase.end - self.t <= self.cfg.dt * 1.5
+                  and not landed
+                  and self.overtime < self.cfg.wait_for_contact):
+                self.overtime += self.cfg.dt
+                self._retime(self.cfg.dt)
+                phase = g.phase(self.t)
             if phase.swing != self.swing_index:  # touchdown: record where it really landed
                 p, R, *_ = self.robot.sole(side)
-                g.contacts[self.swing_index] = Footstep(side, p[0], p[1], yaw_of(R))
+                g.contacts[self.swing_index] = self._footstep(
+                    side, p[:2], yaw_of(R), g.contacts[self.swing_index].z)
                 landed, self.swing, self.swing_index = self.swing_index, None, None
                 if self.adapts_steps:
                     self._recover_plan(landed)
@@ -233,9 +311,11 @@ class LocoManipController:
         if phase.swing is not None and self.swing_index is None:
             side = g.contacts[phase.swing].side
             p, R, *_ = self.robot.sole(side)
-            self.swing = SwingFoot(p[:2], yaw_of(R), p[2] - self.ground,
-                                   phase.end - self.t, self.cfg.swing_height)
+            top = max(p[2], g.contacts[phase.swing].z)
+            self.swing = SwingFoot(p[:2], yaw_of(R), p[2], phase.end - self.t,
+                                   top + self.cfg.swing_height)
             self.swing_index = phase.swing
+            self.overtime = 0.0
         return phase
 
     def _retime(self, delta: float) -> None:
@@ -265,6 +345,19 @@ class LocoManipController:
         if abs(T - remaining) > cfg.step_timing.deadband:
             self._retime(T - remaining)
 
+    def _learn_offset(self, vel) -> None:
+        """Learn a steady balance error (wrong masses, weak motors, sensor offsets).
+
+        A centre of mass that is really ``d`` away from where the model puts it adds an
+        acceleration ``omega^2 d`` that the whole-body controller did not expect.
+        """
+        if self.cfg.learn_time <= 0.0 or self.expected_vel is None:
+            return
+        surprise = (vel - self.expected_vel) / (self.cfg.dt * self.mpc.omega**2)
+        rate = self.cfg.dt / self.cfg.learn_time
+        self.balance_offset += rate * (np.clip(surprise, -1.0, 1.0) - self.balance_offset)
+        self.balance_offset = np.clip(self.balance_offset, -0.03, 0.03)
+
     def _spin_velocity(self) -> np.ndarray:
         """Extra CoM velocity equivalent to the body's angular momentum.
 
@@ -287,7 +380,7 @@ class LocoManipController:
         swing_xy = self.swing.s[0, :2] if self.swing is not None else None
         sol = self.mpc.solve(self.t, com, vel, self.zmp_cmd, g,
                              lambda s: self.reference(s)[:2], self.plan_xy, swing_xy,
-                             self.world_plan)
+                             self.world_plan, self._landing_regions())
         self.mpc_solution = sol
         if not sol.ok:
             return
@@ -296,13 +389,60 @@ class LocoManipController:
             if i == phase.swing and phase.end - self.t < self.cfg.lock_time:
                 continue
             c = g.contacts[i]
-            g.contacts[i] = Footstep(c.side, float(xy[0]), float(xy[1]), c.yaw)
+            g.contacts[i] = self._footstep(c.side, xy, c.yaw, c.z)
+
+    def _landing_regions(self) -> dict | None:
+        """Around each planned foothold, the box that stays on the same surface."""
+        if self.terrain is None:
+            return None
+        out, g = {}, self.gait
+        for i in range(self.committed, min(self.committed + 4, len(g.contacts))):
+            c, p = g.contacts[i], self.world_plan[i]
+            key = (i, self.terrain.version, *p)
+            out[i] = self._regions.get(i)
+            if out[i] is None or out[i][0] != key:
+                out[i] = (key, (p, c.yaw, self.terrain.safe_region(*p, c.yaw)))
+        self._regions = out
+        return {i: region for i, (_, region) in out.items()}
+
+    def motor_command(self, result: WBCResult) -> MotorCommand:
+        """Torques, plus light damping around the joint speeds the optimiser expects."""
+        speed = self.robot.d.qvel[6:] + result.qdd[6:] * self.cfg.dt
+        return MotorCommand(result.tau, self.robot.d.qpos[7:].copy(), speed,
+                            np.zeros(self.robot.nu), self.motor_damping)
 
     # ------------------------------------------------------------------ tasks
+    def _clearance_height(self, start, target) -> float:
+        """Swing apex that clears every low obstacle near the remaining foot path."""
+        if self.terrain is not None:
+            top = self.terrain.highest(start, target.xy, target.yaw)
+            return max(top, target.z) + self.cfg.swing_height
+        height = target.z + self.cfg.swing_height
+        path = target.xy - start
+        for ob in self.mpc.obstacles:
+            if ob.blocks_body:
+                continue
+            away = np.array([ob.x, ob.y]) - start
+            s = np.clip(away @ path / max(path @ path, 1e-9), 0.0, 1.0)
+            if np.linalg.norm(away - s * path) < ob.radius + FOOT_HALF_LENGTH + 0.02:
+                height = max(height, ob.height + self.cfg.step_over)
+        return height
+
     def _swing_task(self, phase) -> Task:
         target = self.gait.contacts[phase.swing]
-        p, yaw, v, a = self.swing.advance(self.cfg.dt, target.xy, target.yaw)
-        p = p + [0, 0, self.ground]
+        self.swing.lift(self._clearance_height(self.swing.s[0, :2], target))
+        goal, floor = target.xy, -np.inf
+        if self.terrain is not None:
+            here, z = self.swing.s[0, :2].copy(), self.swing.z[0] - self.cfg.edge_clearance
+            if target.z > self.swing.start_z + 0.01 or z < self.swing.height - 0.05:
+                rising = self.swing.t < 0.5 * self.swing.duration
+                if rising:  # wait beside a riser until the sole is above it
+                    goal = here + self.terrain.way_clear(here, goal, target.yaw, z) * (goal - here)
+                else:  # do not sink before the heel has passed an edge
+                    under = self.terrain.highest(here, here, target.yaw)
+                    if under > target.z + 0.015:
+                        floor = under + self.cfg.edge_clearance
+        p, yaw, v, a = self.swing.advance(self.cfg.dt, goal, target.yaw, target.z, floor)
         frame = self.robot.sole(target.side)
         v6 = np.array([v[0], v[1], v[2], 0, 0, v[3]])
         a6 = np.array([a[0], a[1], a[2], 0, 0, a[3]])
@@ -311,7 +451,8 @@ class LocoManipController:
 
     def _body_tasks(self, acc_xy) -> list[Task]:
         r, cfg = self.robot, self.cfg
-        acc_z = 100.0 * (self.ground + self.height - r.com[2]) - 20.0 * r.com_vel[2]
+        z, vz, az = self.gait.ground(self.t)
+        acc_z = az + 100.0 * (z + self.height - r.com[2]) + 20.0 * (vz - r.com_vel[2])
         acc = np.array([acc_xy[0], acc_xy[1], acc_z])
         tasks = [Task(r.J_com, r.com_bias, acc,
                       np.array([cfg.w_com, cfg.w_com, cfg.w_height]))]
@@ -329,7 +470,7 @@ class LocoManipController:
                 self.hand_integral[side] = np.zeros(3)
                 continue
             p_ref, v_ref, a_ref = self.hand_refs[side]
-            p, _, J, v, bias = r.palm(side)
+            p, R, J, v, bias = r.frame(r.hand[side], self.hand_point[side])
             e = p_ref - p
             # Integral action removes the bias left by unmodelled joint friction.
             integral = self.hand_integral[side] + cfg.hand_ki * cfg.dt * e
@@ -337,6 +478,9 @@ class LocoManipController:
             acc = a_ref + 200.0 * e + 28.0 * (v_ref - v[:3]) + self.hand_integral[side]
             weight[self.arm_joints[side]] = cfg.w_arm_reaching
             tasks.append(Task(J[:3], bias[:3], acc, np.full(3, cfg.w_hand)))
+            if side in self.hand_rot:
+                acc = 150.0 * rot_log(self.hand_rot[side] @ R.T) - 24.0 * v[3:]
+                tasks.append(Task(J[3:], bias[3:], acc, np.full(3, cfg.w_hand_level)))
 
         J = np.zeros((r.nu, r.nv))
         J[:, 6:] = np.eye(r.nu)
@@ -345,12 +489,12 @@ class LocoManipController:
         return tasks
 
     def upcoming_footholds(self) -> list[tuple]:
-        """Footholds not yet reached, as (side, x, y, yaw)."""
+        """Footholds not yet reached, as (side, x, y, yaw, ground height)."""
         g = self.gait
         first = min(g.feet(self.t).values()) + 2
         if self.swing_index is not None:
             first = self.swing_index
-        return [(c.side, c.x, c.y, c.yaw) for c in g.contacts[first:]]
+        return [(c.side, c.x, c.y, c.yaw, c.z) for c in g.contacts[first:]]
 
     def heading_error(self) -> float:
         yaw = yaw_of(self.robot.d.xmat[self.robot.pelvis].reshape(3, 3))

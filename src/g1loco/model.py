@@ -12,6 +12,7 @@ from .geometry import cross
 
 ASSETS = Path(__file__).parent / "assets"
 G1_XML = ASSETS / "unitree_g1" / "g1.xml"
+G1_HANDS_XML = ASSETS / "unitree_g1" / "g1_with_hands.xml"  # Dex3 three-finger hands
 
 SIDES = ("left", "right")
 SIGN = {"left": 1.0, "right": -1.0}
@@ -38,17 +39,52 @@ class Obstacle:
         return self.height > 0.30
 
 
+@dataclass(frozen=True)
+class Block:
+    """Axis-aligned box with a flat top to step on (stairs, slabs, pavement)."""
+
+    x: float
+    y: float
+    half_x: float
+    half_y: float
+    height: float
+
+
+@dataclass(frozen=True)
+class Item:
+    """Loose upright cylinder to pick up, such as a can or a bottle. ``z`` is its underside."""
+
+    x: float
+    y: float
+    z: float
+    radius: float = 0.033
+    height: float = 0.18
+    mass: float = 0.4
+
+
 @dataclass
 class Scene:
     obstacles: list[Obstacle] = field(default_factory=list)
     targets: list[np.ndarray] = field(default_factory=list)  # reach targets (visual only)
     timestep: float = 0.002
+    blocks: list[Block] = field(default_factory=list)
+    items: list[Item] = field(default_factory=list)
+    hands: bool = False  # Dex3 hands instead of the rubber ones
 
 
-def build_model(scene: Scene | None = None) -> mujoco.MjModel:
-    """Compile the G1 with torque actuators into a scene."""
+def build_model(scene: Scene | None = None, controlled: bool = False) -> mujoco.MjModel:
+    """Compile the G1 with torque actuators into a scene.
+
+    ``controlled`` gives the model that the whole-body controller works with: 29 joints, the
+    fingers (which have their own controller) rigid, and no loose objects.
+    """
     scene = scene or Scene()
-    spec = mujoco.MjSpec.from_file(str(G1_XML))
+    spec = mujoco.MjSpec.from_file(str(G1_HANDS_XML if scene.hands else G1_XML))
+    if controlled:
+        for act in [a for a in spec.actuators if "_hand_" in a.target]:
+            spec.delete(act)
+        for joint in [j for j in spec.joints if "_hand_" in j.name]:
+            spec.delete(joint)
     spec.option.timestep = scene.timestep
     for act in spec.actuators:
         act.set_to_motor()
@@ -89,11 +125,26 @@ def build_model(scene: Scene | None = None) -> mujoco.MjModel:
             size=[ob.radius, ob.height / 2, 0], pos=[ob.x, ob.y, ob.height / 2],
             rgba=[0.80, 0.30, 0.22, 1] if ob.blocks_body else [0.92, 0.60, 0.20, 1],
         )
+    for i, b in enumerate(scene.blocks):
+        shade = 0.62 + 0.10 * ((i * 7) % 4) / 3
+        world.add_geom(
+            name=f"block_{i}", type=mujoco.mjtGeom.mjGEOM_BOX,
+            size=[b.half_x, b.half_y, b.height / 2], pos=[b.x, b.y, b.height / 2],
+            rgba=[shade, shade * 0.95, shade * 0.86, 1],
+        )
+    for i, item in enumerate([] if controlled else scene.items):
+        body = world.add_body(name=f"item_{i}", pos=[item.x, item.y, item.z + item.height / 2])
+        body.add_freejoint(name=f"item_{i}")
+        body.add_geom(
+            name=f"item_{i}", type=mujoco.mjtGeom.mjGEOM_CYLINDER, mass=item.mass,
+            size=[item.radius, item.height / 2, 0], rgba=[0.16, 0.45, 0.75, 1],
+            friction=[0.8, 0.01, 0.0005], condim=4,
+        )
     for i, target in enumerate(scene.targets):
         world.add_geom(
             name=f"target_{i}", type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.03, 0, 0],
             pos=np.asarray(target, dtype=float), rgba=[0.15, 0.65, 0.35, 0.8],
-            contype=0, conaffinity=0,
+            contype=0, conaffinity=0, group=1,
         )
     return spec.compile()
 

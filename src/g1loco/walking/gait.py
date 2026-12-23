@@ -16,6 +16,7 @@ class Footstep:
     x: float
     y: float
     yaw: float = 0.0
+    z: float = 0.0  # height of the ground there
 
     @property
     def xy(self) -> np.ndarray:
@@ -91,6 +92,16 @@ class Gait:
         self.phases.append(Phase("double", t, t + dur, ((n - 2, 1.0),), ((n - 1, 1.0),)))
         self._schedule(n, t + dur)
 
+    def truncate(self, last: int) -> None:
+        """Forget every step after contact ``last``, which is in the air or on the ground."""
+        k = next(k for k, ph in enumerate(self.phases) if ph.swing == last)
+        del self.phases[k + 1 :], self.contacts[last + 1 :]
+        t, stance = self.phases[-1].end, ((last - 1, 1.0),)
+        both = ((last - 1, 0.5), (last, 0.5))
+        self.end = t + self.timing.final
+        self.phases.append(Phase("double", t, self.end, stance, both))
+        self.phases.append(Phase("double", self.end, np.inf, both, both))
+
     def shift(self, k: int, delta: float) -> None:
         """Lengthen phase k by delta seconds, moving everything after it."""
         self.phases[k] = replace(self.phases[k], end=self.phases[k].end + delta)
@@ -136,6 +147,19 @@ class Gait:
             if ph.swing is not None:
                 latest = ph.swing
         return {self.contacts[i].side: i for i in (latest - 1, latest)}
+
+    def ground(self, t: float) -> tuple[float, float, float]:
+        """Mean height of the feet, eased across each swing, with its two derivatives."""
+        ph = self.phase(t)
+        z = [self.contacts[i].z for i in sorted(self.feet(t).values())]
+        now = (z[0] + z[1]) / 2
+        if ph.swing is None:
+            return now, 0.0, 0.0
+        T, s = ph.end - ph.start, ph.blend(t)
+        d = now - (self.contacts[ph.swing - 2].z + z[0]) / 2
+        return (now - d + d * (10 * s**3 - 15 * s**4 + 6 * s**5),
+                d * (30 * s**2 - 60 * s**3 + 30 * s**4) / T,
+                d * (60 * s - 180 * s**2 + 120 * s**3) / T**2)
 
     def heading(self, t: float) -> float:
         """Body yaw reference: average foot yaw, eased across each swing."""

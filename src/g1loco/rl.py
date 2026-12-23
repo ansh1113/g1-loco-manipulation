@@ -14,6 +14,7 @@ import numpy as np
 from .control.wbc import WBCResult
 from .geometry import wrap
 from .model import ASSETS, Robot
+from .realism import MotorCommand
 
 WEIGHTS = ASSETS / "unitree_rl" / "g1_walk_policy.npz"
 KP = np.array([100, 100, 100, 150, 40, 40] * 2, dtype=float)
@@ -76,6 +77,13 @@ class RLWalkController:
         self.height = float(self.robot.com[2])
         self.t, self.tick = 0.0, 0
 
+    def motor_command(self, result=None) -> MotorCommand:
+        """Joint PD targets, as on the real robot; gravity compensation for waist and arms."""
+        return MotorCommand(
+            tau=np.concatenate([np.zeros(12), self.robot.h[18:]]),
+            q=np.concatenate([self.target, self.q_upper]), dq=np.zeros(self.robot.nu),
+            kp=np.concatenate([KP, self.kp_upper]), kd=np.concatenate([KD, self.kd_upper]))
+
     def initial_qpos(self) -> np.ndarray:
         r = self.robot
         q = r.standing_qpos()
@@ -103,10 +111,8 @@ class RLWalkController:
             ])
             self.action = self.policy(obs)
             self.target = DEFAULT + 0.25 * self.action
-        tau = np.concatenate([
-            KP * (self.target - q[:12]) - KD * dq[:12],
-            self.kp_upper * (self.q_upper - q[12:]) - self.kd_upper * dq[12:] + r.h[18:],
-        ])
+        c = self.motor_command()
+        tau = c.tau + c.kp * (c.q - q) - c.kd * dq
         self.t += cfg.dt
         self.tick += 1
         return WBCResult(np.clip(tau, -r.tau_max, r.tau_max), np.zeros(r.nv))
