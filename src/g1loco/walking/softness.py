@@ -1,9 +1,8 @@
 """Feeling whether the ground gives way, and what that means for the use of the sole.
 
-While weight moves onto a new foot, soft ground lets it sink in proportion to the load. Seen
-against the other foot this needs only the joint angles, so drift of the state estimate does not
-matter, and steady sensor offsets cancel. The other foot rises at the same time, so the result is
-the sum of both.
+While weight moves from one foot to the other, soft ground lets the first rise and the second sink
+in proportion. The height between the feet needs only the joint angles, so drift of the state
+estimate does not matter, and steady sensor offsets cancel. What is felt is the sum of both feet.
 
 A foot on a bed of springs stays in full contact only while the centre of pressure is inside the
 middle third of the sole. Pushing nearer to an edge, as on hard ground, rolls the foot over it.
@@ -22,45 +21,49 @@ SHARE = 0.5, 1 / 3  # of the sole length and width that soft ground carries well
 class SoftnessSense:
     max_tilt = 0.07  # rad, more than sensor errors explain
     settling = 0.03  # s after touchdown in which the foot may still be coming down
-    dip = 40.0  # N, a drop in load that is more than noise
-    min_samples, min_load = 10, 60.0  # ticks and newtons needed before a step says anything
+    fading = 0.5, 0.9  # per step without a reading: of a guess, and of something measured
+    smoothing = 0.2  # share of the newest reading in the running averages, against chatter
+    min_samples, min_shift = 10, 0.06  # ticks and kN needed before a step says anything
+    implausible = 120.0  # mm per kN, more than ground that can be walked on gives
 
     def __init__(self) -> None:
         self.give = 0.0  # what the ground did lately (mm per kN)
-        self._before, self._read = 0.0, True
+        self._before, self._read, self._measured = 0.0, True, False
         self.start()
 
     def start(self, new: bool = False) -> None:
         """A foot has just landed, maybe on a ``new`` surface: careful until that proves firm."""
         if not self._read:
-            self.give *= 0.5  # an old impression fades if nothing confirms it
+            self.give *= self.fading[self._measured]
         self._new, self._planted, self._read = new, None, False
         self.careful = new
-        self._before = self.give
-        self._restart()
-
-    def _restart(self) -> None:
+        self._before, self._mean = self.give, None
         self._sums, self._range = np.zeros(5), [np.inf, -np.inf]
 
-    def feel(self, time: float, sink: float, load: float) -> None:
+    def feel(self, time: float, sink: float, load: float, other: float) -> None:
         """``time`` since touchdown (s), ``sink``: height of the other foot above this one (m),
-        ``load``: force on this one (N)."""
+        ``load`` and ``other``: force on this foot and on the other one (N)."""
+        # Both averaged alike: a lag in only one of them would look like more or less give.
+        now = np.array([sink, 0.5 * (load - other)])
+        self._mean = now if self._mean is None else (
+            self._mean + self.smoothing * (now - self._mean))
         if time < self.settling:
             return
-        if load < self._range[1] - self.dip:
-            self._restart()  # that was only the impact of the landing
-        if load < self._range[1]:
-            return  # only while the load grows: a foot that lifts off again rises on any ground
-        x, y = 1e-3 * load, 1e3 * sink
+        x, y = 1e-3 * self._mean[1], 1e3 * self._mean[0]
         self._sums += 1.0, x, y, x * x, x * y
-        self._range = [min(self._range[0], load), max(self._range[1], load)]
+        self._range = [min(self._range[0], x), max(self._range[1], x)]
         n, sx, sy, sxx, sxy = self._sums
-        if n < self.min_samples or self._range[1] - self._range[0] < self.min_load:
+        if n < self.min_samples or self._range[1] - self._range[0] < self.min_shift:
             return
         slope = (n * sxy - sx * sy) / max(n * sxx - sx * sx, 1e-9)
-        # One step can mislead, two rarely do.
+        if slope > self.implausible:
+            return  # a foot that moves by itself, not one that sinks
+        # A foot that still moves can make hard ground feel soft, so that takes two steps to
+        # believe. Soft ground never feels firm.
         slope, self.careful = float(np.clip(slope, 0.0, MOST_GIVE)), False
-        self.give, self._read = slope if self._new else 0.5 * (self._before + slope), True
+        sure = self._new or slope < GIVE[0]
+        self.give, self._read = slope if sure else 0.5 * (self._before + slope), True
+        self._measured = True
 
     def tilts(self, up, surface) -> None:
         """Normals of the sole that carries the weight, and of the mapped surface under it. On
@@ -69,9 +72,10 @@ class SoftnessSense:
         """
         if self._planted is None:
             self._planted = up
+        self.careful = False  # it carries the robot, and from here on tilting would show
         turned = min(np.linalg.norm(up - surface), np.linalg.norm(up - self._planted))
-        if turned > self.max_tilt:
-            self.give = max(self.give, GIVE[1])
+        if turned > self.max_tilt and self.give < GIVE[1]:
+            self.give, self._measured = GIVE[1], False  # a stretched leg can also tip the foot
 
     @property
     def soft(self) -> float:

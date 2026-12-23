@@ -76,7 +76,7 @@ def _step_on(sense: SoftnessSense, give: float, new: bool = False) -> None:
     sense.start(new)
     for k in range(60):
         load = min(6.0 * k, 320.0)
-        sense.feel(0.002 * k, 1e-6 * give * load, load)
+        sense.feel(0.002 * k, 1e-6 * give * load, load, 320.0 - load)
 
 
 def test_feels_soft_ground():
@@ -92,11 +92,19 @@ def test_feels_soft_ground():
     assert sense.soft == 0.0
 
 
+def test_careful_only_until_the_foot_carries_the_robot():
+    sense, up = SoftnessSense(), np.array([0.0, 0.0, 1.0])
+    sense.start(new=True)
+    assert sense.share[1] < 0.4
+    sense.tilts(up, up)  # the weight moved too fast to feel anything, but the foot stands flat
+    assert sense.share == (1.0, 1.0)
+
+
 def test_lifting_a_foot_does_not_feel_soft():
     sense = SoftnessSense()
     sense.start()
     for k in range(60):  # the load goes away while the foot rises
-        sense.feel(0.03 + 0.002 * k, -0.001 * k, 320.0 - 5.0 * k)
+        sense.feel(0.03 + 0.002 * k, -0.001 * k, 320.0 - 5.0 * k, 5.0 * k)
     assert sense.soft == 0.0
 
 
@@ -105,17 +113,24 @@ def test_feels_the_weight_shift_after_a_hard_landing():
     sense.start()
     for k in range(80):
         load = 450.0 if k < 20 else 200.0 + 2.0 * (k - 20)  # the impact, then the weight
-        sense.feel(0.002 * k, 30e-6 * load, load)
+        other = 320.0 - 2.0 * k
+        sense.feel(0.002 * k, 15e-6 * (load - other), load, other)
     assert sense.give == pytest.approx(15.0, rel=0.05)  # half way from 0, after one step
 
 
-def test_old_impression_of_soft_ground_fades():
+def test_forgets_a_guess_but_remembers_a_measurement():
     sense = SoftnessSense()
     sense.tilts(np.array([0.0, 0.1, 1.0]), np.array([0.0, 0.0, 1.0]))  # as it landed
     sense.tilts(np.array([0.0, 0.0, 1.0]), np.array([0.0, 0.1, 1.0]))
     assert sense.soft == 1.0
     for _ in range(3):
         sense.start()
+    assert sense.soft == 0.0
+    _step_on(sense, 30.0, new=True)
+    for _ in range(3):
+        sense.start()  # steps that tell nothing
+    assert sense.soft == 1.0
+    _step_on(sense, 0.0)
     assert sense.soft == 0.0
 
 

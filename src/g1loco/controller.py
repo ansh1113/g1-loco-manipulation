@@ -343,7 +343,8 @@ class LocoManipController:
             side, other = (self.gait.contacts[i].side for i in (new, new - 1))
             r = self.robot
             self.softness.feel(self.t - phase.start,
-                               r.sole(other)[0][2] - r.sole(side)[0][2], foot_force[side])
+                               r.sole(other)[0][2] - r.sole(side)[0][2],
+                               foot_force[side], foot_force[other])
         self.wbc.share = self.mpc.share = self.softness.share
         self.mpc.soft = self.softness.soft
 
