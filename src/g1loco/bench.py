@@ -21,7 +21,7 @@ from .walking.gait import straight_steps
 
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
-FIRST_SEED = 1000  # scenes and robots that were never used for tuning or debugging
+FIRST_SEED = 3000  # scenes and robots that were never used for tuning or debugging
 MODES = ("preview", "mpc", "mpc_steps", "full", "rl")
 DIRECTIONS = np.arange(8) * 45  # degrees, 0 = forward, 90 = robot's left
 PUSH_TIMES = tuple(2.30 + 0.105 * k for k in range(8))  # spread over a full stride, both legs

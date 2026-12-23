@@ -41,6 +41,8 @@ class ControllerConfig:
     swing_height: float = 0.07
     edge_clearance: float = 0.015  # height above an edge before the foot moves over it (m)
     step_over: float = 0.05  # extra lift above a low obstacle the foot passes near (m)
+    ankle_reserve: float = 0.15  # bend kept free in the ankle of the lifted foot (rad)
+    max_tilt: float = 0.6
     max_lift: float = 0.11  # height of what the swing foot may step over (m)
     max_rise: float = 0.09  # height difference between consecutive footholds (m)
     max_correction: float = 0.05  # how fast the walk returns to the plan (m per step)
@@ -112,6 +114,7 @@ class LocoManipController:
         large = robot.tau_max > 30
         self.motor_damping = np.where(large, 1.0, 0.3) * self.cfg.motor_damping
         self.terrain: HeightMap | None = None  # None: flat floor
+        self._tilt = 0.0, 0.0  # of the lifted foot, and its rate
         self._regions: dict = {}  # contact -> (what it was made for, boxes to land in)
 
     @staticmethod
@@ -339,7 +342,7 @@ class LocoManipController:
             self.swing = SwingFoot(p[:2], yaw_of(R), p[2], phase.end - self.t,
                                    top + self.cfg.swing_height)
             self.swing_index = phase.swing
-            self.overtime = 0.0
+            self.overtime, self._tilt = 0.0, (0.0, 0.0)
         return phase
 
     def _retime(self, delta: float) -> None:
@@ -446,6 +449,9 @@ class LocoManipController:
         if ok and abs(z - level) <= self.cfg.max_rise:
             return {}
         axes, centre = rot2(c.yaw).T, self.plan_xy[i]
+        away = np.asarray(xy) - centre
+        if np.abs(away).max() > 0.3:  # after a shove: look around the spot that is needed now
+            centre = centre + 0.2 * np.round(away / 0.2)
         key = (self.terrain.version, c.yaw, level, *centre)
         if i not in self._regions or self._regions[i][0] != key:
             self._regions[i] = key, self.terrain.safe_regions(
@@ -464,11 +470,12 @@ class LocoManipController:
                             np.zeros(self.robot.nu), self.motor_damping)
 
     # ------------------------------------------------------------------ tasks
-    def _step_over(self, start, end, target) -> float:
+    def _step_over(self, start, end, target, margin: bool = True) -> float:
         """Height of what lies under the sole on its way. Something tall, like a table that the
         foot brushes past, is no reason to kick up: the foot can only step over low things."""
         level = max(target.z, self.gait.contacts[self.swing_index - 1].z)
-        return min(self.terrain.highest(start, end, target.yaw), level + self.cfg.max_lift)
+        return min(self.terrain.highest(start, end, target.yaw, margin),
+                   level + self.cfg.max_lift)
 
     def _clearance_height(self, start, target) -> float:
         """Swing apex that clears every low obstacle near the remaining foot path."""
@@ -498,16 +505,50 @@ class LocoManipController:
                     goal = here + self.terrain.way_clear(here, goal, target.yaw, z) * (goal - here)
                 else:  # do not sink before the heel has passed an edge
                     # The foot trails its reference by a few centimetres, so look below both.
+                    # Safety margins are for choosing the spot. Here they would only leave the
+                    # foot hovering over it while the balance runs away.
                     foot = self.robot.sole(target.side)[0][:2]
-                    under = self._step_over(foot, here, target)
+                    under = self._step_over(foot, here, target, margin=False)
                     if under > target.z + 0.015:
                         floor = under + self.cfg.edge_clearance
         p, yaw, v, a = self.swing.advance(self.cfg.dt, goal, target.yaw, target.z, floor)
         frame = self.robot.sole(target.side)
-        v6 = np.array([v[0], v[1], v[2], 0, 0, v[3]])
+        high = self.swing.height - self.swing.start_z > self.cfg.swing_height + 0.02
+        tilt, rate = self._toes_down(target.side, p) if high else (0.0, 0.0)
+        v6 = np.array([v[0], v[1], v[2], -np.sin(yaw) * rate, np.cos(yaw) * rate, v[3]])
         a6 = np.array([a[0], a[1], a[2], 0, 0, a[3]])
         w = self.cfg.w_swing
-        return pose_task(frame, p, rotz(yaw), v6, a6, 400.0, 40.0, [w, w, w, w / 2, w / 2, w / 2])
+        level = rotz(yaw) @ np.array([[np.cos(tilt), 0.0, np.sin(tilt)], [0.0, 1.0, 0.0],
+                                      [-np.sin(tilt), 0.0, np.cos(tilt)]])
+        return pose_task(frame, p, level, v6, a6, 400.0, 40.0, [w, w, w, w / 2, w / 2, w / 2])
+
+    def _toes_down(self, side: str, position) -> tuple[float, float]:
+        """Tilt of the lifted foot, and its rate, that keep the ankle off its end stop.
+
+        A foot behind the body cannot rise far while it stays level: the ankle runs out of
+        bend, and the foot would cross obstacles much lower than planned. People let the toes
+        hang. The tilt fades by itself as the leg swings forward. Ordinary steps do not need it.
+        """
+        r, k = self.robot, self.robot.joint_names.index(f"{side}_ankle_pitch_joint")
+        hip, knee, ankle = (r.d.body(f"{side}_{n}_link").xpos
+                            for n in ("hip_pitch", "knee", "ankle_pitch"))
+        thigh, shank = np.linalg.norm(knee - hip), np.linalg.norm(ankle - knee)
+        sole, R = r.sole(side)[:2]
+        ahead = R[:2, 0] / np.linalg.norm(R[:2, 0])
+
+        def lean(foot) -> float:
+            """How far the shank leans forward with the ankle at this position."""
+            up = hip - foot
+            reach = np.clip(np.linalg.norm(up), abs(thigh - shank) + 1e-3, thigh + shank - 1e-3)
+            bend = (shank**2 + reach**2 - thigh**2) / (2 * shank * reach)
+            return np.arctan2(up[:2] @ ahead, up[2]) + np.arccos(np.clip(bend, -1.0, 1.0))
+
+        level = r.d.qpos[7 + k] - np.arcsin(np.clip(-R[2, 0], -1.0, 1.0))  # bend if level now
+        level -= lean(ankle + position - sole) - lean(ankle)  # and at the wanted position
+        tilt = float(np.clip(r.q_min[k] + self.cfg.ankle_reserve - level, 0.0, self.cfg.max_tilt))
+        rate = np.clip((tilt - self._tilt[0]) / self.cfg.dt, -8.0, 8.0)
+        self._tilt = tilt, 0.8 * self._tilt[1] + 0.2 * float(rate)
+        return self._tilt
 
     def _body_tasks(self, acc_xy) -> list[Task]:
         r, cfg = self.robot, self.cfg

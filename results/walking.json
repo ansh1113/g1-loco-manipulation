@@ -6,6 +6,6 @@
  "com_tracking_rms_m": 0.010255158165424367,
  "peak_torque_fraction": 0.7948455077613099,
  "mechanical_cost_of_transport": 0.7900349069394285,
- "real_time_factor": 0.7902905308968668,
+ "real_time_factor": 0.7073638377057286,
  "qp_failures": 0
 }

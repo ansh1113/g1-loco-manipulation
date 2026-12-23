@@ -4,321 +4,321 @@
  "falls": 0,
  "targets_touched": 48,
  "targets": 48,
- "footsteps": 535,
- "palm_error_median_m": 0.003884704936249792,
- "palm_error_max_m": 0.005279349484158801,
+ "footsteps": 537,
+ "palm_error_median_m": 0.0038489562226836846,
+ "palm_error_max_m": 0.005412987831854014,
  "trials": [
   {
-   "seed": 1000,
+   "seed": 3000,
    "completed": true,
    "fallen": false,
-   "time_s": 17.776000000001027,
+   "time_s": 18.896000000000406,
    "targets_touched": 2,
    "targets": 2,
    "palm_errors_m": [
-    0.003846574941581881,
-    0.004500479186314985
-   ],
-   "footsteps": 18
-  },
-  {
-   "seed": 1001,
-   "completed": true,
-   "fallen": false,
-   "time_s": 20.553999999999487,
-   "targets_touched": 2,
-   "targets": 2,
-   "palm_errors_m": [
-    0.005112771492024709,
-    0.005158676114546702
-   ],
-   "footsteps": 25
-  },
-  {
-   "seed": 1002,
-   "completed": true,
-   "fallen": false,
-   "time_s": 18.956000000000373,
-   "targets_touched": 2,
-   "targets": 2,
-   "palm_errors_m": [
-    0.004234841482684214,
-    0.003892376746609641
+    0.005412987831854014,
+    0.00440616430075741
    ],
    "footsteps": 21
   },
   {
-   "seed": 1003,
-   "completed": true,
-   "fallen": false,
-   "time_s": 20.899999999999295,
-   "targets_touched": 2,
-   "targets": 2,
-   "palm_errors_m": [
-    0.005165779670847911,
-    0.003327458236468467
-   ],
-   "footsteps": 26
-  },
-  {
-   "seed": 1004,
-   "completed": true,
-   "fallen": false,
-   "time_s": 18.190000000000797,
-   "targets_touched": 2,
-   "targets": 2,
-   "palm_errors_m": [
-    0.004033096748075597,
-    0.003175641133568315
-   ],
-   "footsteps": 19
-  },
-  {
-   "seed": 1005,
-   "completed": true,
-   "fallen": false,
-   "time_s": 19.336000000000162,
-   "targets_touched": 2,
-   "targets": 2,
-   "palm_errors_m": [
-    0.0039008440227091684,
-    0.002790948500327361
-   ],
-   "footsteps": 22
-  },
-  {
-   "seed": 1006,
-   "completed": true,
-   "fallen": false,
-   "time_s": 18.99400000000035,
-   "targets_touched": 2,
-   "targets": 2,
-   "palm_errors_m": [
-    0.003915824735334611,
-    0.0051781774453586275
-   ],
-   "footsteps": 21
-  },
-  {
-   "seed": 1007,
-   "completed": true,
-   "fallen": false,
-   "time_s": 18.974000000000363,
-   "targets_touched": 2,
-   "targets": 2,
-   "palm_errors_m": [
-    0.0036851742233167733,
-    0.0031536636971882296
-   ],
-   "footsteps": 21
-  },
-  {
-   "seed": 1008,
-   "completed": true,
-   "fallen": false,
-   "time_s": 22.11999999999862,
-   "targets_touched": 2,
-   "targets": 2,
-   "palm_errors_m": [
-    0.003890993320482564,
-    0.003117104779957144
-   ],
-   "footsteps": 29
-  },
-  {
-   "seed": 1009,
-   "completed": true,
-   "fallen": false,
-   "time_s": 18.984000000000357,
-   "targets_touched": 2,
-   "targets": 2,
-   "palm_errors_m": [
-    0.003830392581357068,
-    0.004224381516874747
-   ],
-   "footsteps": 21
-  },
-  {
-   "seed": 1010,
-   "completed": true,
-   "fallen": false,
-   "time_s": 19.370000000000143,
-   "targets_touched": 2,
-   "targets": 2,
-   "palm_errors_m": [
-    0.0029617130869536673,
-    0.0038386179820943116
-   ],
-   "footsteps": 22
-  },
-  {
-   "seed": 1011,
-   "completed": true,
-   "fallen": false,
-   "time_s": 19.749999999999932,
-   "targets_touched": 2,
-   "targets": 2,
-   "palm_errors_m": [
-    0.0052407674402480215,
-    0.00392044368158496
-   ],
-   "footsteps": 23
-  },
-  {
-   "seed": 1012,
-   "completed": true,
-   "fallen": false,
-   "time_s": 18.554000000000595,
-   "targets_touched": 2,
-   "targets": 2,
-   "palm_errors_m": [
-    0.004028143984268414,
-    0.00367686068931708
-   ],
-   "footsteps": 20
-  },
-  {
-   "seed": 1013,
-   "completed": true,
-   "fallen": false,
-   "time_s": 20.919999999999284,
-   "targets_touched": 2,
-   "targets": 2,
-   "palm_errors_m": [
-    0.003967607414729851,
-    0.005169301333641948
-   ],
-   "footsteps": 26
-  },
-  {
-   "seed": 1014,
+   "seed": 3001,
    "completed": true,
    "fallen": false,
    "time_s": 19.75599999999993,
    "targets_touched": 2,
    "targets": 2,
    "palm_errors_m": [
-    0.0029515954482625386,
-    0.003860395999842827
+    0.003371750704927567,
+    0.003553774821323721
    ],
    "footsteps": 23
   },
   {
-   "seed": 1015,
+   "seed": 3002,
    "completed": true,
    "fallen": false,
-   "time_s": 18.190000000000797,
+   "time_s": 17.78600000000102,
    "targets_touched": 2,
    "targets": 2,
    "palm_errors_m": [
-    0.0036148013482281294,
-    0.005279349484158801
+    0.003812601045528033,
+    0.002935754613972959
    ],
-   "footsteps": 19
+   "footsteps": 18
   },
   {
-   "seed": 1016,
+   "seed": 3003,
    "completed": true,
    "fallen": false,
-   "time_s": 19.364000000000146,
+   "time_s": 22.939999999998165,
    "targets_touched": 2,
    "targets": 2,
    "palm_errors_m": [
-    0.003878416552017021,
-    0.004057220512943731
+    0.00401546148626296,
+    0.00353372216054395
    ],
-   "footsteps": 22
+   "footsteps": 31
   },
   {
-   "seed": 1017,
+   "seed": 3004,
    "completed": true,
    "fallen": false,
-   "time_s": 21.345999999999048,
+   "time_s": 19.803999999999903,
    "targets_touched": 2,
    "targets": 2,
    "palm_errors_m": [
-    0.002775847664390462,
-    0.0038732134134966427
+    0.00431402830295406,
+    0.005244263598657153
    ],
-   "footsteps": 27
+   "footsteps": 23
   },
   {
-   "seed": 1018,
+   "seed": 3005,
    "completed": true,
    "fallen": false,
-   "time_s": 18.196000000000794,
+   "time_s": 19.35600000000015,
    "targets_touched": 2,
    "targets": 2,
    "palm_errors_m": [
-    0.0031528240350548,
-    0.003878035574344034
-   ],
-   "footsteps": 19
-  },
-  {
-   "seed": 1019,
-   "completed": true,
-   "fallen": false,
-   "time_s": 20.58199999999947,
-   "targets_touched": 2,
-   "targets": 2,
-   "palm_errors_m": [
-    0.003929681259072452,
-    0.003618795362962105
-   ],
-   "footsteps": 25
-  },
-  {
-   "seed": 1020,
-   "completed": true,
-   "fallen": false,
-   "time_s": 19.348000000000155,
-   "targets_touched": 2,
-   "targets": 2,
-   "palm_errors_m": [
-    0.004915623486013901,
-    0.004727283079245859
+    0.003816401546180809,
+    0.003138594832757193
    ],
    "footsteps": 22
   },
   {
-   "seed": 1021,
+   "seed": 3006,
+   "completed": true,
+   "fallen": false,
+   "time_s": 21.147999999999158,
+   "targets_touched": 2,
+   "targets": 2,
+   "palm_errors_m": [
+    0.003809498550818211,
+    0.004692755020959311
+   ],
+   "footsteps": 20
+  },
+  {
+   "seed": 3007,
    "completed": true,
    "fallen": false,
    "time_s": 18.966000000000367,
    "targets_touched": 2,
    "targets": 2,
    "palm_errors_m": [
-    0.002778695272411867,
-    0.0032369475450699653
+    0.0028700372285244418,
+    0.0037191903980385217
    ],
    "footsteps": 21
   },
   {
-   "seed": 1022,
+   "seed": 3008,
    "completed": true,
    "fallen": false,
-   "time_s": 18.946000000000378,
+   "time_s": 19.76999999999992,
    "targets_touched": 2,
    "targets": 2,
    "palm_errors_m": [
-    0.004189133016311499,
-    0.0038313175521372356
+    0.00387114792280502,
+    0.0035019462100374927
+   ],
+   "footsteps": 23
+  },
+  {
+   "seed": 3009,
+   "completed": true,
+   "fallen": false,
+   "time_s": 20.15199999999971,
+   "targets_touched": 2,
+   "targets": 2,
+   "palm_errors_m": [
+    0.0035640335827006216,
+    0.002919863319320315
+   ],
+   "footsteps": 24
+  },
+  {
+   "seed": 3010,
+   "completed": true,
+   "fallen": false,
+   "time_s": 18.968000000000366,
+   "targets_touched": 2,
+   "targets": 2,
+   "palm_errors_m": [
+    0.005070614908029056,
+    0.0052046316125645975
    ],
    "footsteps": 21
   },
   {
-   "seed": 1023,
+   "seed": 3011,
    "completed": true,
    "fallen": false,
-   "time_s": 19.368000000000144,
+   "time_s": 19.408000000000122,
    "targets_touched": 2,
    "targets": 2,
    "palm_errors_m": [
-    0.0029096016421459965,
-    0.004111817132910085
+    0.00505596870019529,
+    0.005190972422438124
    ],
    "footsteps": 22
+  },
+  {
+   "seed": 3012,
+   "completed": true,
+   "fallen": false,
+   "time_s": 17.748000000001042,
+   "targets_touched": 2,
+   "targets": 2,
+   "palm_errors_m": [
+    0.0047809412500957734,
+    0.004093353261556185
+   ],
+   "footsteps": 18
+  },
+  {
+   "seed": 3013,
+   "completed": true,
+   "fallen": false,
+   "time_s": 17.41000000000123,
+   "targets_touched": 2,
+   "targets": 2,
+   "palm_errors_m": [
+    0.0038089115305040724,
+    0.004002833649429356
+   ],
+   "footsteps": 17
+  },
+  {
+   "seed": 3014,
+   "completed": true,
+   "fallen": false,
+   "time_s": 19.37600000000014,
+   "targets_touched": 2,
+   "targets": 2,
+   "palm_errors_m": [
+    0.0038712665618961203,
+    0.0031844263268268093
+   ],
+   "footsteps": 22
+  },
+  {
+   "seed": 3015,
+   "completed": true,
+   "fallen": false,
+   "time_s": 20.741999999999383,
+   "targets_touched": 2,
+   "targets": 2,
+   "palm_errors_m": [
+    0.002910916804134274,
+    0.003507297223302196
+   ],
+   "footsteps": 19
+  },
+  {
+   "seed": 3016,
+   "completed": true,
+   "fallen": false,
+   "time_s": 21.34199999999905,
+   "targets_touched": 2,
+   "targets": 2,
+   "palm_errors_m": [
+    0.004080509473671828,
+    0.004376753246382292
+   ],
+   "footsteps": 27
+  },
+  {
+   "seed": 3017,
+   "completed": true,
+   "fallen": false,
+   "time_s": 20.137999999999717,
+   "targets_touched": 2,
+   "targets": 2,
+   "palm_errors_m": [
+    0.0038371362808549488,
+    0.004000032458563221
+   ],
+   "footsteps": 24
+  },
+  {
+   "seed": 3018,
+   "completed": true,
+   "fallen": false,
+   "time_s": 22.127999999998615,
+   "targets_touched": 2,
+   "targets": 2,
+   "palm_errors_m": [
+    0.003973719564027988,
+    0.00386077616451242
+   ],
+   "footsteps": 29
+  },
+  {
+   "seed": 3019,
+   "completed": true,
+   "fallen": false,
+   "time_s": 18.96200000000037,
+   "targets_touched": 2,
+   "targets": 2,
+   "palm_errors_m": [
+    0.0037413599222484023,
+    0.004300484084973163
+   ],
+   "footsteps": 21
+  },
+  {
+   "seed": 3020,
+   "completed": true,
+   "fallen": false,
+   "time_s": 18.97600000000036,
+   "targets_touched": 2,
+   "targets": 2,
+   "palm_errors_m": [
+    0.00394045694531674,
+    0.0030631410404105283
+   ],
+   "footsteps": 21
+  },
+  {
+   "seed": 3021,
+   "completed": true,
+   "fallen": false,
+   "time_s": 21.713999999998844,
+   "targets_touched": 2,
+   "targets": 2,
+   "palm_errors_m": [
+    0.0037006908604540582,
+    0.0036069537719604495
+   ],
+   "footsteps": 28
+  },
+  {
+   "seed": 3022,
+   "completed": true,
+   "fallen": false,
+   "time_s": 18.14600000000082,
+   "targets_touched": 2,
+   "targets": 2,
+   "palm_errors_m": [
+    0.004027349805154629,
+    0.002982305087249238
+   ],
+   "footsteps": 19
+  },
+  {
+   "seed": 3023,
+   "completed": true,
+   "fallen": false,
+   "time_s": 19.721999999999948,
+   "targets_touched": 2,
+   "targets": 2,
+   "palm_errors_m": [
+    0.005208543977121009,
+    0.0035059849167097925
+   ],
+   "footsteps": 23
   }
  ]
 }

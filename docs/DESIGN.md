@@ -112,20 +112,28 @@ A simulated depth camera in the head (modelled on the G1's RealSense D435, with 
 dropouts) takes ten images per second. They are fused into a 2.5 cm height map: each cell is a
 small Kalman filter that also tracks how much it can be trusted.
 
-- **Footholds:** a foot may land where the ground under the whole sole is flat, within what the
-  map's uncertainty allows. Unseen ground cannot rule out a plan, because the camera will look
-  before the foot gets there.
+- **Footholds:** a foot may land where the ground under the whole sole is flat to 8 mm, plus what
+  the map's uncertainty allows. A ledge of 1 cm is already too much: half of the sole then hangs
+  in the air, and the foot tips when the balance needs that half. Unseen ground cannot rule out
+  a plan, because the camera will look before the foot gets there.
 - **Planning:** the same A*, with extra cost for climbing, roughness and landing near an edge.
 - **Replanning:** when new images invalidate a coming foothold, the remaining steps are planned
   again in mid-stride, preferring to start in the direction the robot is already moving.
 - **Balance:** the MPC first picks the footholds that are best for balance. Only if one of them
   is on an edge or an obstacle does it compare the free patches around it, one QP each, and take
   the cheapest. The patches stay the same during a step and moving the target has a price, so the
-  foot does not chase a new landing spot every few milliseconds.
+  foot does not chase a new landing spot every few milliseconds. The patches cover all the free
+  ground in reach (on a narrow tread that takes about 30 of them), and after a hard shove they
+  are looked for around the spot the robot needs, not around its old plan.
 - **Swing:** the foot rises before it moves over a riser and lowers only after its heel has
   passed an edge. That is checked for the real foot, which trails its reference by a few
-  centimetres. The foot steps over low things only: brushing past a table does not make it kick
-  up. Early contact is believed only if the foot can be near the ground.
+  centimetres. Safety margins count when choosing the landing spot, not here, or the foot would
+  hover beside an obstacle while the balance runs away. The foot steps over low things only:
+  brushing past a table does not make it kick up. Early contact is believed only if the foot can
+  be near the ground.
+- **Toes hang on high steps.** The ankle of a trailing foot runs out of bend if the foot is kept
+  level, and the foot then crosses obstacles about 5 cm lower than planned. The controller works
+  out from the leg geometry how far the toes must point down to keep the ankle free.
 
 With the camera on, neither planner nor controller is told about obstacles or terrain. Target
 positions are given, as seen from the robot with 5 mm noise.

@@ -157,6 +157,7 @@ def _still(scene, look, distance, size=(480, 330)):
     from g1loco.model import Robot, build_model
 
     m = build_model(scene)
+    m.vis.quality.shadowsize, m.vis.map.shadowclip = 4096, 3.0  # no speckled floor
     d = mujoco.MjData(m)
     robot = Robot(build_model(scene, controlled=True))
     joints = [m.joint(n).qposadr[0] for n in robot.joint_names]
@@ -169,7 +170,7 @@ def _still(scene, look, distance, size=(480, 330)):
         return r.render()
 
 
-def scenes_figure(seeds=(1000, 1001, 1002, 1003)):
+def scenes_figure(seeds=(3000, 3001, 3002, 3003)):
     """The first benchmark scenes of each kind."""
     from g1loco.bench import random_course, random_delivery, random_mission
     from g1loco.model import Scene
@@ -200,7 +201,7 @@ def scenes_figure(seeds=(1000, 1001, 1002, 1003)):
     fig.savefig(OUT / "scenes.png")
 
 
-def robots_figure(seeds=range(1000, 1024)):
+def robots_figure(seeds=range(3000, 3024)):
     """How the 24 benchmark robots differ from the one the controller believes in."""
     import mujoco
 
@@ -237,7 +238,7 @@ def robots_figure(seeds=range(1000, 1024)):
         ax.bar(range(len(values)), np.array(values) - zero, bottom=zero, color=BLUE, width=0.7)
         ax.axhline(zero, color=INK, lw=1)
         ax.set_title(key, fontsize=10)
-        ax.set(xticks=[0, 23], xticklabels=["robot 1000", "robot 1023"])
+        ax.set(xticks=[0, 23], xticklabels=["robot 3000", "robot 3023"])
         ax.grid(axis="x", visible=False)
     fig.suptitle("The 24 random robots of the benchmarks. Black line: what the controller "
                  "assumes", fontsize=11, x=0.01, ha="left")

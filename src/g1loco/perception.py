@@ -78,7 +78,7 @@ class MapConfig:
     size: tuple = (12.0, 8.0)  # m, centred a little ahead of the start
     origin: tuple = (-3.0, -4.0)
     seen: float = 0.4  # share of the sole that must be seen before it can be ruled out
-    flatness: float = 0.012  # height range allowed under one foot (m)
+    flatness: float = 0.008  # height range allowed under one foot (m), or half of it hangs
     foot_margin: float = 0.015
     spare_margin: float = 0.030  # wanted in addition, for a map that is a little off
     tall: float = 0.30  # sticks out this much above its surroundings: hits the body
@@ -104,6 +104,8 @@ class HeightMap:
         gx = np.linspace(-FOOT_HALF_LENGTH - m, FOOT_HALF_LENGTH + m, 10)
         gy = np.linspace(-FOOT_HALF_WIDTH - 0.005 - m, FOOT_HALF_WIDTH + 0.005 + m, 5)
         self._sole = np.stack(np.meshgrid(gx, gy, indexing="ij"), -1).reshape(-1, 2)
+        self._bare_sole = self._sole * np.array([
+            FOOT_HALF_LENGTH / (FOOT_HALF_LENGTH + m), (FOOT_HALF_WIDTH + 0.005) / gy.max()])
         grow = 1 + c.spare_margin / np.abs(self._sole).max(0)
         self._wide_sole = np.vstack([self._sole, self._sole * grow])
 
@@ -257,10 +259,11 @@ class HeightMap:
                 filled, footprint=np.hypot(i, j) * self.cfg.cell <= radius + 1e-9)
         return float(self._tops[n][self.index((x, y))])
 
-    def highest(self, start, end, yaw: float) -> float:
-        """Highest ground under the sole on a straight path between two foot positions."""
+    def highest(self, start, end, yaw: float, margin: bool = True) -> float:
+        """Highest ground under the sole on a straight path between two foot positions.
+        Without ``margin``, only under the foot itself."""
         filled, _ = self._layers()
-        sole = self._sole @ rot2(yaw).T
+        sole = (self._sole if margin else self._bare_sole) @ rot2(yaw).T
         s = np.linspace(0.0, 1.0, 9)[:, None, None]
         path = np.asarray(start) + s * (np.asarray(end) - start)
         return float(filled[self.index(path + sole)].max())
@@ -274,12 +277,13 @@ class HeightMap:
         return float(s[max(int(np.argmax(blocked)) - 1, 0)]) if blocked.any() else 1.0
 
     def safe_regions(self, x, y, yaw, height, rise: float, limit: float = 0.36,
-                     step: float = 0.02, most: int = 12):
+                     step: float = 0.02, most: int = 60):
         """Boxes ((x_min, x_max), (y_min, y_max)) in the foot frame around a point, inside
         which a foot can land anywhere on the same surface, at most ``rise`` above or below
         ``height``.
 
-        Together they cover the free ground nearby; a box is as large as it can be.
+        Together they cover all the free ground nearby, each box as large as it can be. On
+        narrow treads that takes many boxes, and a missing one could be the spot aimed for.
         """
         filled, _ = self._layers()
         reach = np.arange(-limit, limit + 1e-9, step)
