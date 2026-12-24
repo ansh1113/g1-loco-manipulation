@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from g1loco.bench import random_mission
+from g1loco.geometry import rot2
 from g1loco.mission import ReachConfig, choose_stance
 from g1loco.model import FOOT_HALF_LENGTH, FOOT_HALF_WIDTH, Obstacle
 from g1loco.planning.footsteps import FootstepPlanner
@@ -90,3 +91,17 @@ def test_real_swings_clear_low_obstacles():
                 x, y = a.xy + s * (b.xy - a.xy)
                 yaw = a.yaw + s * (b.yaw - a.yaw)
                 assert all(planner._foot_gap(o, x, y, yaw) > 0 for o in obstacles), seed
+
+
+def test_finds_a_place_to_stand_in_a_tight_spot():
+    """Pillars all around the target, with a gap too narrow for the usual 12 headings."""
+    target, gap = np.array([1.5, 0.0, 1.0]), np.radians(185.0)
+    pillars = [Obstacle(1.5 + 0.62 * np.cos(a), 0.62 * np.sin(a), 0.05, 0.9)
+               for a in np.radians(np.arange(0, 360, 5))
+               if abs((a - gap + np.pi) % (2 * np.pi) - np.pi) > np.radians(35)]
+    found = choose_stance(FootstepPlanner(pillars), np.zeros(3), target, ReachConfig())
+    assert found is not None
+    side, (x, y, yaw), plan = found
+    assert plan.found
+    ahead, left = rot2(yaw).T @ (target[:2] - (x, y))
+    assert ahead == pytest.approx(0.36, abs=0.05) and abs(left) == pytest.approx(0.14, abs=0.05)

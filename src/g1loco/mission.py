@@ -18,6 +18,7 @@ from .sim import Simulation
 class ReachConfig:
     forward: float = 0.36  # target position in the body frame at the chosen stance
     lateral: float = 0.14
+    spare: float = 0.04  # change of both that the arm can make up for
     duration: float = 1.4
     hold: float = 0.5
     tolerance: float = 0.03
@@ -61,24 +62,32 @@ def body_pose(sim: Simulation) -> tuple[float, float, float]:
 
 def choose_stance(planner: FootstepPlanner, start, target, cfg: ReachConfig, tries: int = 4,
                   first_swing: str = "left", near=None, hands=SIDES):
-    """Pick the cheapest reachable stance around the target, over headings and hands."""
-    options = []
-    for yaw in np.arange(-6, 6) * np.pi / 6:
-        for side in hands:
-            xy = target[:2] - rot2(yaw) @ [cfg.forward, SIGN[side] * cfg.lateral]
-            feet = [xy + rot2(yaw) @ [0.0, k * 0.11] for k in (1, -1)]
-            if planner.body_free(*xy, yaw) and all(planner.foot_free(*f, yaw) for f in feet):
-                travel = np.hypot(*(xy - start[:2])) + 0.3 * abs(wrap(yaw - start[2]))
-                options.append((travel, side, (xy[0], xy[1], float(yaw))))
-    options.sort(key=lambda o: o[0])
-    best = None
-    for lower_bound, side, pose in options[:tries]:
-        if best is not None and lower_bound > best[2].cost:
-            break
-        plan = planner.plan(start, pose, first_swing, near=near)
-        if plan.found and (best is None or plan.cost < best[2].cost):
-            best = (side, pose, plan)
-    return best
+    """Pick the cheapest reachable stance around the target, over headings and hands. In a tight
+    spot where none works, look at more headings and slightly other distances."""
+    around = [(f, s) for f in (0.0, -cfg.spare, cfg.spare) for s in (0.0, -cfg.spare, cfg.spare)]
+    for turns, shifts in ((12, around[:1]), (36, around)):
+        options = []
+        for yaw in (np.arange(turns) - turns // 2) * 2 * np.pi / turns:
+            for side in hands:
+                for forward, lateral in shifts:
+                    xy = target[:2] - rot2(yaw) @ [cfg.forward + forward,
+                                                   SIGN[side] * (cfg.lateral + lateral)]
+                    feet = [xy + rot2(yaw) @ [0.0, k * 0.11] for k in (1, -1)]
+                    if planner.body_free(*xy, yaw) and all(
+                            planner.foot_free(*f, yaw) for f in feet):
+                        travel = np.hypot(*(xy - start[:2])) + 0.3 * abs(wrap(yaw - start[2]))
+                        options.append((travel, side, (xy[0], xy[1], float(yaw))))
+        options.sort(key=lambda o: o[0])
+        best = None
+        for lower_bound, side, pose in options[:tries]:
+            if best is not None and lower_bound > best[2].cost:
+                break
+            plan = planner.plan(start, pose, first_swing, near=near)
+            if plan.found and (best is None or plan.cost < best[2].cost):
+                best = (side, pose, plan)
+        if best is not None:
+            return best
+    return None
 
 
 class Mission:

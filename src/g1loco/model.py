@@ -136,9 +136,10 @@ def build_model(scene: Scene | None = None, controlled: bool = False) -> mujoco.
         for joint in [j for j in spec.joints if "_hand_" in j.name]:
             spec.delete(joint)
     spec.option.timestep = scene.timestep
-    if scene.items:
+    if scene.items or scene.ramps:
         # MuJoCo's default friction is soft enough for a held object to creep out of a firm
-        # grip, several millimetres per second. These are its recommended settings for grasping.
+        # grip, and for the standing foot to slide down a ramp at 12 mm/s that any dry sole
+        # would hold on to. These are its recommended settings for grasping.
         spec.option.cone = mujoco.mjtCone.mjCONE_ELLIPTIC
         spec.option.impratio = 10.0
     for act in spec.actuators:

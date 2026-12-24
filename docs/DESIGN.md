@@ -175,9 +175,13 @@ Step 5 mattered most: aiming the hand instead of the object made most objects to
 - **Feeling soft ground:** the camera cannot see softness. When a foot takes over the weight, the
   controller compares how far it sinks against the other foot with the load that moves between
   them, both from joint sensors only. Until the first such reading on a new surface it is careful.
-  It remembers measured softness until a step feels firm. Forgetting after two steps without a
-  clear reading made it walk as if on hard ground, and fall. A foot that tips over is only a hint
-  of soft ground, because a stretched leg can tip it too, so that impression fades quickly.
+  A foot that still settles can look the same on hard ground. So only weight moving onto the new
+  foot counts, and the more weight has moved, the more a reading changes the impression. Before
+  that, every third step on hard ground felt soft for a moment. On a new surface, earlier steps
+  count for less until both feet are on it. Otherwise the robot remembers what it measured until
+  a step feels firm: forgetting after two steps without a clear reading made it walk as if on
+  hard ground, and fall. A foot that tips over is only a hint of soft ground, because a stretched
+  leg can tip it too, so alone it fades quickly.
 - **Knowing its own height:** the state estimate takes a planted foot as fixed at the height of
   the mapped ground. On soft ground the foot is really a centimetre lower, and with every step the
   estimate climbed that much, up to 9 cm over one patch. The map then showed a step that was not
@@ -200,8 +204,11 @@ of the foot forces that the imperfect robots always have.
 - **Solid soles.** The original model touches the ground with four points per foot and nothing in
   between, so a foot whose toes were 1 cm past a step edge tipped over the edge. Each sole now also
   has a thin box, 1 mm above the points. On flat ground the points still carry the foot.
-- **Firm grip.** Scenes with an object use MuJoCo's recommended contact settings for grasping
-  (elliptic friction cones, `impratio` 10). With the defaults, a held can creeps out of the hand.
+- **Firm grip.** Scenes with an object or a ramp use MuJoCo's recommended contact settings for
+  grasping (elliptic friction cones, `impratio` 10). With the defaults, a held can creeps out of
+  the hand, and on a 12 degree ramp the standing foot slides down at 12 mm/s, although the
+  friction would hold it twice over. The robot cannot feel that, so its position estimate went
+  wrong by up to 5 cm, and it stepped onto the ridge of the ramp instead of past it.
 - **Knees never straighten fully** (a limit in the controller). The model's knee can bend slightly
   backwards, and a leg that got there could no longer lift its foot.
 

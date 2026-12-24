@@ -21,8 +21,10 @@ from .walking.gait import straight_steps
 
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
-FIRST_SEED = 3000  # scenes and robots that were never used for tuning or debugging
-FIRST_GROUND = 5000  # the same for ramps, stones and soft ground
+# Scenes and robots that were never used for tuning or debugging. Whenever a benchmark leads to a
+# change of the controller or the simulation, move on to new ones.
+FIRST_SEED = 7000
+FIRST_PUSHED_ROBOT = 3000
 MODES = ("preview", "mpc", "mpc_steps", "full", "rl")
 DIRECTIONS = np.arange(8) * 45  # degrees, 0 = forward, 90 = robot's left
 PUSH_TIMES = tuple(2.30 + 0.105 * k for k in range(8))  # spread over a full stride, both legs
@@ -75,7 +77,7 @@ def _push_trial(job):
 def push_recovery(modes=MODES, impulses=(5, 10, 15, 20), times=PUSH_TIMES, workers=None,
                   realistic: bool = False) -> dict:
     cases = [(float(d), t) for d in DIRECTIONS for t in times]
-    jobs = [(m, float(j), d, t, FIRST_SEED + k if realistic else None)
+    jobs = [(m, float(j), d, t, FIRST_PUSHED_ROBOT + k if realistic else None)
             for m in modes for j in impulses for k, (d, t) in enumerate(cases)]
     ok = np.array(_pool(_push_trial, jobs, workers), dtype=float)
     ok = ok.reshape(len(modes), len(impulses), len(DIRECTIONS), len(times))
@@ -266,7 +268,7 @@ def terrain(workers=None) -> dict:
 def grounds(workers=None) -> dict:
     """Ramps, loose stones and soft patches. The camera sees them but not that they give way."""
     return {f"{kind}{suffix}": missions(workers=workers, vision=True, kind=kind,
-                                        realistic=bool(suffix), first_seed=FIRST_GROUND)
+                                        realistic=bool(suffix))
             for kind in GROUNDS for suffix in ("", "_random_robots")}
 
 

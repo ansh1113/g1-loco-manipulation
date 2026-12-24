@@ -20,50 +20,60 @@ SHARE = 0.5, 1 / 3  # of the sole length and width that soft ground carries well
 
 class SoftnessSense:
     max_tilt = 0.07  # rad, more than sensor errors explain
-    settling = 0.03  # s after touchdown in which the foot may still be coming down
-    fading = 0.5, 0.9  # per step without a reading: of a guess, and of something measured
+    settling = 0.05  # s after touchdown in which the foot may still be coming down
+    fading = 0.5  # of an impression that was never measured, per step
     smoothing = 0.2  # share of the newest reading in the running averages, against chatter
-    min_samples, min_shift = 10, 0.06  # ticks and kN needed before a step says anything
-    implausible = 120.0  # mm per kN, more than ground that can be walked on gives
+    min_samples = 5
+    doubt = 1e-3  # kN^2: (1 mm of wobble / 30 mm per kN between hard and soft ground) squared
+    doubt_when_new = 3e-4  # less on a new surface, about which earlier steps say little
+    rolling_back = 0.03  # kN back off the new foot, after which its loading starts afresh
 
     def __init__(self) -> None:
         self.give = 0.0  # what the ground did lately (mm per kN)
-        self._before, self._read, self._measured = 0.0, True, False
+        self._before, self._measured, self._new_steps = 0.0, True, 0
         self.start()
 
     def start(self, new: bool = False) -> None:
         """A foot has just landed, maybe on a ``new`` surface: careful until that proves firm."""
-        if not self._read:
-            self.give *= self.fading[self._measured]
-        self._new, self._planted, self._read = new, None, False
-        self.careful = new
-        self._before, self._mean = self.give, None
-        self._sums, self._range = np.zeros(5), [np.inf, -np.inf]
+        if not self._measured:
+            self.give *= self.fading
+        self.careful, self._planted = new, None
+        self._new_steps = 2 if new else max(0, self._new_steps - 1)  # until both feet are on it
+        self._before, self._mean, self._time = self.give, None, 0.0
+        self._sums, self._top = np.zeros(5), -np.inf
 
     def feel(self, time: float, sink: float, load: float, other: float) -> None:
         """``time`` since touchdown (s), ``sink``: height of the other foot above this one (m),
         ``load`` and ``other``: force on this foot and on the other one (N)."""
+        if time < self._time:
+            return  # both feet have been standing for longer than one step
+        self._time = time
         # Both averaged alike: a lag in only one of them would look like more or less give.
         now = np.array([sink, 0.5 * (load - other)])
         self._mean = now if self._mean is None else (
             self._mean + self.smoothing * (now - self._mean))
         if time < self.settling:
             return
+        # Only weight moving onto the new foot tells something. The bump of the touchdown can
+        # roll it back while the foot settles, which would look just like soft ground.
         x, y = 1e-3 * self._mean[1], 1e3 * self._mean[0]
-        self._sums += 1.0, x, y, x * x, x * y
-        self._range = [min(self._range[0], x), max(self._range[1], x)]
-        n, sx, sy, sxx, sxy = self._sums
-        if n < self.min_samples or self._range[1] - self._range[0] < self.min_shift:
+        if x < self._top - self.rolling_back:
+            self._sums, self._top = np.zeros(5), x
+        elif x < self._top:
             return
-        slope = (n * sxy - sx * sy) / max(n * sxx - sx * sx, 1e-9)
-        if slope > self.implausible:
-            return  # a foot that moves by itself, not one that sinks
-        # A foot that still moves can make hard ground feel soft, so that takes two steps to
-        # believe. Soft ground never feels firm.
-        slope, self.careful = float(np.clip(slope, 0.0, MOST_GIVE)), False
-        sure = self._new or slope < GIVE[0]
-        self.give, self._read = slope if sure else 0.5 * (self._before + slope), True
-        self._measured = True
+        self._top = max(self._top, x)
+        self._sums += 1.0, x, y, x * x, x * y
+        n, sx, sy, sxx, sxy = self._sums
+        if n < self.min_samples:
+            return
+        # Weigh the slope of this step against the earlier impression: the more weight has
+        # moved, the less a wobble of the foot can matter.
+        shift, both = sxx / n - (sx / n) ** 2, sxy / n - sx * sy / n**2
+        doubt = self.doubt_when_new if self._new_steps else self.doubt
+        give = (both + doubt * self._before) / (shift + doubt)
+        self.give = float(np.clip(give, 0.0, MOST_GIVE))
+        if shift > doubt:
+            self.careful, self._measured = False, True
 
     def tilts(self, up, surface) -> None:
         """Normals of the sole that carries the weight, and of the mapped surface under it. On
@@ -75,7 +85,10 @@ class SoftnessSense:
         self.careful = False  # it carries the robot, and from here on tilting would show
         turned = min(np.linalg.norm(up - surface), np.linalg.norm(up - self._planted))
         if turned > self.max_tilt and self.give < GIVE[1]:
-            self.give, self._measured = GIVE[1], False  # a stretched leg can also tip the foot
+            # A stretched leg can also tip the foot, so this alone is a guess. Together with
+            # ground that already felt a bit soft, it is not.
+            self._measured &= self.give > GIVE[0]
+            self.give = GIVE[1]
 
     @property
     def soft(self) -> float:
