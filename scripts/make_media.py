@@ -228,7 +228,7 @@ def _still(scene, look, distance, size=(480, 330)):
         return r.render()
 
 
-def scenes_figure(seeds=(3000, 3001, 3002, 3003)):
+def scenes_figure(seeds=(7000, 7001, 7002, 7003)):
     """The first benchmark scenes of each kind."""
     from g1loco.bench import random_course, random_delivery, random_ground, random_mission
     from g1loco.model import Scene
@@ -242,7 +242,7 @@ def scenes_figure(seeds=(3000, 3001, 3002, 3003)):
         rows.append(Scene(obstacles=obstacles, blocks=blocks,
                           targets=[np.array(t) for t in targets]))
     for seed in seeds:
-        targets, obstacles, ground = random_ground(seed + 2000)
+        targets, obstacles, ground = random_ground(seed)
         rows.append(Scene(obstacles=obstacles, targets=targets, **ground))
     for seed in seeds:
         item, _, obstacles = random_delivery(seed)
@@ -256,14 +256,14 @@ def scenes_figure(seeds=(3000, 3001, 3002, 3003)):
         ax.imshow(_still(scene, (1.7, 0, 0.4), 5.0))
         ax.axis("off")
         row, column = divmod(k, len(seeds))
-        ax.set_title(f"Seed {seeds[column] + 2000 * (row == 2)}", fontsize=9, color=MUTED)
+        ax.set_title(f"Seed {seeds[column]}", fontsize=9, color=MUTED)
         if column == 0:
             ax.text(0, 1.15, names[row].capitalize(), transform=ax.transAxes, fontsize=11,
                     weight="bold").set_in_layout(False)
     fig.savefig(OUT / "scenes.png")
 
 
-def robots_figure(seeds=range(3000, 3024)):
+def robots_figure(seeds=range(7000, 7024)):
     """How the 24 benchmark robots differ from the one the controller believes in."""
     import mujoco
 
@@ -300,7 +300,7 @@ def robots_figure(seeds=range(3000, 3024)):
         ax.bar(range(len(values)), np.array(values) - zero, bottom=zero, color=BLUE, width=0.7)
         ax.axhline(zero, color=INK, lw=1)
         ax.set_title(key, fontsize=10)
-        ax.set(xticks=[0, 23], xticklabels=["robot 3000", "robot 3023"])
+        ax.set(xticks=[0, 23], xticklabels=[f"robot {seeds[0]}", f"robot {seeds[-1]}"])
         ax.grid(axis="x", visible=False)
     fig.suptitle("The 24 random robots of the benchmarks. Black line: what the controller "
                  "assumes", fontsize=11, x=0.01, ha="left")

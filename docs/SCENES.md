@@ -6,8 +6,9 @@ What the words in the results mean, and how to see any of it yourself.
 
 A **scene** is one randomly generated test setup: where the obstacles stand, how high the steps
 are, where the can is. A **seed** is the number that generates it, so seed 3003 is the same scene
-on every computer. The benchmarks use seeds 3000 to 3023, and 5000 to 5023 for ramps, loose stones
-and soft ground, which were never used for tuning or debugging. These are the first four:
+on every computer. The benchmarks use seeds 7000 to 7023 of each kind, which were never used for
+tuning or debugging. When a benchmark shows something to fix, the next one uses new seeds. These
+are the first four:
 
 ![Sixteen benchmark scenes: missions, terrain, grounds and delivery](media/scenes.png)
 
@@ -22,7 +23,8 @@ sensors.
 
 A **random robot** is the same G1 with things wrong that the controller is not told about: wrong
 masses, a shifted balance point, weaker or stronger motors, slippery or sticky soles, delays, and
-noisy sensors. Each seed gives a different one. These are the 24 used in the benchmarks:
+noisy sensors. Each seed gives a different one. These are the 24 used in the scene
+benchmarks (the push benchmark uses 3000 to 3063):
 
 ![How mass, friction, delay, motor lag, balance point and motor strength differ per robot](media/robots.png)
 

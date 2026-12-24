@@ -25,7 +25,7 @@ it makes from that. Below: the load on each foot and its balance, live.*
 ![Three imperfect robots cross a ramp, loose stones and a soft patch](docs/media/grounds.gif)
 
 The robot sees the shape of the ground with its camera, but it has to feel through its feet that
-the green patch gives way. It succeeded in 140 of 144 benchmark runs
+the green patch gives way. It succeeded in 142 of 144 benchmark runs
 ([results](#crossing-ramps-stones-and-soft-ground)). Full videos with the robot's own view:
 [ramp](docs/media/ramp.mp4), [loose stones](docs/media/stones.mp4),
 [soft ground](docs/media/soft.mp4), or [all three side by side](docs/media/grounds.mp4).
@@ -55,14 +55,13 @@ Why it works: the robot moves its next footstep and takes it sooner. Without tha
 
 ## Results
 
-Measured in MuJoCo with the full 29-joint model, on 24 scenes and 24 random robots (seeds 3000 to
-3023, and 5000 to 5023 for ramps, stones and soft ground) that were never used for tuning or
-debugging. Raw numbers are in [`results/`](results).
+Measured in MuJoCo with the full 29-joint model, on 24 scenes and 24 random robots (seeds 7000 to
+7023) that were never used for tuning or debugging. Raw numbers are in [`results/`](results).
 
 | Everything together | Succeeded | Falls |
 |---|---:|---:|
-| Deliveries, stairs, slabs and cluttered missions | **192 / 192** | 0 |
-| Ramps, loose stones and soft ground | **140 / 144** | 4 |
+| Deliveries, stairs, slabs and cluttered missions | **191 / 192** | 1 |
+| Ramps, loose stones and soft ground | **142 / 144** | 2 |
 
 ### Deliveries
 
@@ -70,9 +69,9 @@ Random object (0.2 to 0.6 kg), stand heights and clutter, 24 scenes per row:
 
 | Robot | Picked up | Delivered upright | Falls | Placement error (median) |
 |---|---:|---:|---:|---:|
-| Ideal | **24 / 24** | **24 / 24** | 0 | 8 mm |
-| Random imperfect robots | **24 / 24** | **24 / 24** | 0 | 16 mm |
-| Random imperfect robots, obstacles found by camera | **24 / 24** | **24 / 24** | 0 | 15 mm |
+| Ideal | **24 / 24** | **24 / 24** | 0 | 6 mm |
+| Random imperfect robots | **24 / 24** | **24 / 24** | 0 | 13 mm |
+| Random imperfect robots, obstacles found by camera | **24 / 24** | **24 / 24** | 0 | 12 mm |
 
 "Imperfect" means noisy and delayed sensors, laggy motors, an estimated state, and wrong
 masses, balance point, motor strength and friction. The controller is not told which robot it
@@ -86,7 +85,7 @@ from its own depth camera.
 | Robot | Courses completed | Falls |
 |---|---:|---:|
 | Ideal | **24 / 24** | 0 |
-| Random imperfect robots | **24 / 24** | 0 |
+| Random imperfect robots | **23 / 24** | 1 |
 
 ### Crossing ramps, stones and soft ground
 
@@ -96,11 +95,11 @@ ground is soft.
 
 | Ground | Ideal robot | Random imperfect robots |
 |---|---:|---:|
-| Ramps | **24 / 24** | **23 / 24** |
+| Ramps | **24 / 24** | **24 / 24** |
 | Loose stones | **24 / 24** | **24 / 24** |
-| Soft ground | **23 / 24** | **22 / 24** |
+| Soft ground | **24 / 24** | **22 / 24** |
 
-All four failures are falls.
+Both failures are falls.
 
 ### Reach and walk
 
@@ -108,8 +107,8 @@ Random missions with 2 targets to touch and 6 obstacles each:
 
 | Robot | Missions completed | Targets touched | Falls | Palm error (median) |
 |---|---:|---:|---:|---:|
-| Ideal | **24 / 24** | **48 / 48** | 0 | 3.8 mm |
-| Random imperfect robots | **24 / 24** | **48 / 48** | 0 | 7.0 mm |
+| Ideal | **24 / 24** | **48 / 48** | 0 | 3.9 mm |
+| Random imperfect robots | **24 / 24** | **48 / 48** | 0 | 7.4 mm |
 | Random imperfect robots, obstacles found by camera | **24 / 24** | **48 / 48** | 0 | 7.0 mm |
 
 | 2 m walk, ideal robot | |
@@ -198,6 +197,7 @@ Add `--video out.mp4` to any command except `bench`, or `--dashboard out.mp4` to
   heat, flexing parts, real camera artefacts and safety systems are not.
 - **A hard shove among obstacles can still knock it over.** The shove benchmark is on open ground.
   With low obstacles close by, the best spot to catch itself on may be taken.
+- **Imperfect robots still fall now and then** on stairs (1 of 24) and on soft ground (2 of 24).
 - **No sand, mud or steep hills.** Ramps are tested up to 12 degrees, stones up to 3 cm high, and
   soft ground up to 17 mm of sinking. On softer ground it falls more often.
 - **Simple objects.** It grasps upright cylinders on clear stands. Their position is given with
